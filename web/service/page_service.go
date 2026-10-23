@@ -172,6 +172,10 @@ func (s DefaultPageService) buildGlobal(input PageBuildInput) (PageBuildResult, 
 			data["globalMaxConn"] = global.MaxConn
 		}
 		data["geo"] = s.system().GeoDataStatus()
+	case "database":
+		data["name"] = "数据库连接"
+	case "accesslogs":
+		data["name"] = "访问记录"
 	case "banlist":
 		data["name"] = "banlist"
 	default:

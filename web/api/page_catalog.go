@@ -87,6 +87,8 @@ func SessionPageSpecs() []PageSpec {
 
 func ProtectedPageSpecs() []PageSpec {
 	return []PageSpec{
+		{Controller: "global", Action: "database", Permission: webservice.PermissionManagementAdmin, Protected: true, Section: "global", Menu: "database", Template: "global/database.html", Navigation: true},
+		{Controller: "global", Action: "accesslogs", Permission: webservice.PermissionManagementAdmin, Protected: true, Section: "global", Menu: "accesslogs", Template: "global/accesslogs.html", Navigation: true},
 		{
 			Controller:            "index",
 			Action:                "index",
