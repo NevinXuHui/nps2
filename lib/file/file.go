@@ -47,7 +47,7 @@ type JsonDb struct {
 
 func (s *JsonDb) LoadTaskFromJsonFile() {
 	resetTaskPasswords()
-	loadSyncMapFromFile(s.TaskFilePath, Tunnel{}, func(v interface{}) {
+	s.loadObjects(s.TaskFilePath, Tunnel{}, func(v interface{}) {
 		var err error
 		post := v.(*Tunnel)
 		if post.Id <= 0 || post.Client == nil {
@@ -89,7 +89,7 @@ func (s *JsonDb) LoadTaskFromJsonFile() {
 
 func (s *JsonDb) LoadClientFromJsonFile() {
 	Blake2bVkeyIndex.Clear()
-	loadSyncMapFromFile(s.ClientFilePath, Client{}, func(v interface{}) {
+	s.loadObjects(s.ClientFilePath, Client{}, func(v interface{}) {
 		post := v.(*Client)
 		if post.ConnectionHistory == nil {
 			post.ConnectionHistory = new(ConnectionHistory)
@@ -125,7 +125,7 @@ func (s *JsonDb) LoadClientFromJsonFile() {
 
 func (s *JsonDb) LoadHostFromJsonFile() {
 	HostIndex.Destroy()
-	loadSyncMapFromFile(s.HostFilePath, Host{}, func(v interface{}) {
+	s.loadObjects(s.HostFilePath, Host{}, func(v interface{}) {
 		var err error
 		post := v.(*Host)
 		if post.Id <= 0 || post.Client == nil {
@@ -158,7 +158,7 @@ func (s *JsonDb) LoadHostFromJsonFile() {
 }
 
 func (s *JsonDb) LoadGlobalFromJsonFile() {
-	loadSyncMapFromFileWithSingleJson(s.GlobalFilePath, func(v string) {
+	s.loadGlobal(func(v string) {
 		post := new(Glob)
 		// "null", as older versions stored empty settings, leaves post nil
 		if json.Unmarshal([]byte(v), &post) != nil || post == nil {
@@ -194,7 +194,7 @@ var hostLock sync.Mutex
 func (s *JsonDb) StoreHostToJsonFile() error {
 	hostLock.Lock()
 	defer hostLock.Unlock()
-	return storeSyncMapToFile(&s.Hosts, s.HostFilePath)
+	return s.storeObjects(&s.Hosts, s.HostFilePath)
 }
 
 var taskLock sync.Mutex
@@ -202,7 +202,7 @@ var taskLock sync.Mutex
 func (s *JsonDb) StoreTasksToJsonFile() error {
 	taskLock.Lock()
 	defer taskLock.Unlock()
-	return storeSyncMapToFile(&s.Tasks, s.TaskFilePath)
+	return s.storeObjects(&s.Tasks, s.TaskFilePath)
 }
 
 var clientLock sync.Mutex
@@ -210,7 +210,7 @@ var clientLock sync.Mutex
 func (s *JsonDb) StoreClientsToJsonFile() error {
 	clientLock.Lock()
 	defer clientLock.Unlock()
-	return storeSyncMapToFile(&s.Clients, s.ClientFilePath)
+	return s.storeObjects(&s.Clients, s.ClientFilePath)
 }
 
 var globalLock sync.Mutex
@@ -218,7 +218,7 @@ var globalLock sync.Mutex
 func (s *JsonDb) StoreGlobalToJsonFile() error {
 	globalLock.Lock()
 	defer globalLock.Unlock()
-	return storeGlobalToFile(s.Global, s.GlobalFilePath)
+	return s.storeGlobal()
 }
 
 func (s *JsonDb) GetClientId() int32 {
@@ -377,55 +377,57 @@ func createEmptyFile(filePath string) error {
 }
 
 func storeSyncMapToFile(m *sync.Map, filePath string) error {
-	return writeFileAtomic(filePath, func(w *bufio.Writer) error {
-		if _, err := w.WriteString("[\n"); err != nil {
-			return err
-		}
-		first := true
-		var rangeErr error
-		m.Range(func(key, value interface{}) bool {
-			switch v := value.(type) {
-			case *Tunnel:
-				if v.NoStore {
-					return true
-				}
-			case *Host:
-				if v.NoStore {
-					return true
-				}
-			case *Client:
-				if v.NoStore {
-					return true
-				}
-			}
-			data, err := json.Marshal(value)
-			if err != nil {
-				rangeErr = err
-				return false
-			}
-			if !first {
-				if _, err = w.WriteString(",\n"); err != nil {
-					rangeErr = err
-					return false
-				}
-			}
-			first = false
-			if _, err = w.WriteString("  "); err != nil {
-				rangeErr = err
-				return false
-			}
-			if _, err = w.Write(data); err != nil {
-				rangeErr = err
-				return false
-			}
-			return true
-		})
-		if rangeErr != nil {
-			return rangeErr
-		}
-		_, err := w.WriteString("\n]\n")
+	return writeFileAtomic(filePath, func(w *bufio.Writer) error { return writeSyncMap(w, m) })
+}
+
+func writeSyncMap(w *bufio.Writer, m *sync.Map) error {
+	if _, err := w.WriteString("[\n"); err != nil {
 		return err
+	}
+	first := true
+	var rangeErr error
+	m.Range(func(key, value interface{}) bool {
+		switch v := value.(type) {
+		case *Tunnel:
+			if v.NoStore {
+				return true
+			}
+		case *Host:
+			if v.NoStore {
+				return true
+			}
+		case *Client:
+			if v.NoStore {
+				return true
+			}
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			rangeErr = err
+			return false
+		}
+		if !first {
+			if _, err = w.WriteString(",\n"); err != nil {
+				rangeErr = err
+				return false
+			}
+		}
+		first = false
+		if _, err = w.WriteString("  "); err != nil {
+			rangeErr = err
+			return false
+		}
+		if _, err = w.Write(data); err != nil {
+			rangeErr = err
+			return false
+		}
+		return true
 	})
+	if rangeErr != nil {
+		return rangeErr
+	}
+	_, err := w.WriteString("\n]\n")
+	return err
 }
 
 func storeGlobalToFile(m *Glob, filePath string) error {

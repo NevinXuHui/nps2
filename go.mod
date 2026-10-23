@@ -13,7 +13,9 @@ require (
 	github.com/djylb/geomatch v0.0.0-20261018204243-428815d885e7
 	github.com/djylb/holepunch v0.0.0-20261018033353-48c6e4cf6d9e
 	github.com/djylb/netx v0.0.0-20261017115315-fe2acbb47e36
+	github.com/felixge/httpsnoop v1.0.4
 	github.com/gin-gonic/gin v1.12.0
+	github.com/go-sql-driver/mysql v1.9.3
 	github.com/go-viper/encoding/ini v0.1.1
 	github.com/golang/snappy v1.0.0
 	github.com/google/uuid v1.6.0
@@ -35,6 +37,7 @@ require (
 )
 
 require (
+	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.15.4 // indirect
 	github.com/bytedance/sonic/loader v0.5.2 // indirect

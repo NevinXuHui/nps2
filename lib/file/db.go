@@ -183,8 +183,7 @@ func (s *DbUtils) NewTask(t *Tunnel) error {
 	t.Flow = newEntryFlow(t.Flow)
 	normalizeTask(t)
 	s.JsonDb.Tasks.Store(t.Id, t)
-	logStoreError(s.JsonDb.StoreTasksToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreTasksToJsonFile())
 }
 
 // UpdateTask stores t in place of the task with the same id. t may be the
@@ -203,8 +202,7 @@ func (s *DbUtils) UpdateTask(t *Tunnel) error {
 	}
 	normalizeTask(t)
 	s.JsonDb.Tasks.Store(t.Id, t)
-	logStoreError(s.JsonDb.StoreTasksToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreTasksToJsonFile())
 }
 
 // ReserveTaskPassword claims t.Password for t.Id under the same rules as
@@ -303,18 +301,22 @@ func normalizeTask(t *Tunnel) {
 
 // logStoreError reports a failed write of the json store. The in-memory state
 // stays authoritative and is written again by the next store.
-func logStoreError(err error) {
+func logStoreError(err error) error {
 	if err != nil {
 		logs.Error("%v, changes are kept in memory only until the next successful store", err)
+		if persistence == nil {
+			return nil
+		} // Preserve legacy file-mode error handling.
+		return errors.New("persistence failed; changes remain in memory only until the next successful save")
 	}
+	return nil
 }
 
 func (s *DbUtils) SaveGlobal(t *Glob) error {
 	t.CompileSourceLists(acl.ScopeGlobal, "the global settings")
 	t.ApplyLimits()
 	s.JsonDb.Global = t
-	logStoreError(s.JsonDb.StoreGlobalToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreGlobalToJsonFile())
 }
 
 func (s *DbUtils) DelTask(id int) error {
@@ -322,8 +324,7 @@ func (s *DbUtils) DelTask(id int) error {
 	releaseTaskPasswordLocked(id)
 	taskPasswordLock.Unlock()
 	s.JsonDb.Tasks.Delete(id)
-	logStoreError(s.JsonDb.StoreTasksToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreTasksToJsonFile())
 }
 
 // GetTaskByMd5Password md5 password
@@ -364,8 +365,7 @@ func (s *DbUtils) DelHost(id int) error {
 		HostIndex.Remove(h.Host, id)
 	}
 	s.JsonDb.Hosts.Delete(id)
-	logStoreError(s.JsonDb.StoreHostToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreHostToJsonFile())
 }
 
 func (s *DbUtils) IsHostExist(h *Host) bool {
@@ -426,8 +426,7 @@ func (s *DbUtils) NewHost(t *Host) error {
 	t.Flow = newEntryFlow(t.Flow)
 	t.CompileSourceLists(acl.ScopeUser, hostOwner(t))
 	s.JsonDb.Hosts.Store(t.Id, t)
-	logStoreError(s.JsonDb.StoreHostToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreHostToJsonFile())
 }
 
 func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, int) {
@@ -468,8 +467,7 @@ func (s *DbUtils) DelClient(id int) error {
 		}
 	}
 	s.JsonDb.Clients.Delete(id)
-	logStoreError(s.JsonDb.StoreClientsToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreClientsToJsonFile())
 }
 
 func (s *DbUtils) NewClient(c *Client) error {
@@ -510,8 +508,7 @@ reset:
 	if c.Id > 0 {
 		Blake2bVkeyIndex.Add(crypt.Blake2b(c.VerifyKey), c.Id)
 	}
-	logStoreError(s.JsonDb.StoreClientsToJsonFile())
-	return nil
+	return logStoreError(s.JsonDb.StoreClientsToJsonFile())
 }
 
 func (s *DbUtils) VerifyVkey(vkey string, id int) (res bool) {

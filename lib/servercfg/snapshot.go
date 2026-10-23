@@ -6,18 +6,31 @@ import (
 	"sync/atomic"
 )
 
+type StorageConfig struct {
+	Driver string
+	DSN    string
+	DSNEnv string
+}
+
+type AccessLogConfig struct {
+	Enabled       bool
+	RetentionDays int
+}
+
 type Snapshot struct {
-	App      AppConfig
-	Log      LogConfig
-	Web      WebConfig
-	Auth     AuthConfig
-	Feature  FeatureConfig
-	Security SecurityConfig
-	Runtime  RuntimeConfig
-	Network  NetworkConfig
-	Bridge   BridgeConfig
-	Proxy    ProxyConfig
-	P2P      P2PConfig
+	Storage   StorageConfig
+	AccessLog AccessLogConfig
+	App       AppConfig
+	Log       LogConfig
+	Web       WebConfig
+	Auth      AuthConfig
+	Feature   FeatureConfig
+	Security  SecurityConfig
+	Runtime   RuntimeConfig
+	Network   NetworkConfig
+	Bridge    BridgeConfig
+	Proxy     ProxyConfig
+	P2P       P2PConfig
 }
 
 type AppConfig struct {
@@ -263,6 +276,8 @@ func Current() *Snapshot {
 func buildSnapshot(values map[string]any) *Snapshot {
 	r := valueReader{values: values}
 	cfg := &Snapshot{}
+	cfg.Storage = StorageConfig{Driver: r.stringDefault("file", "storage_driver"), DSN: r.stringValue("mysql_dsn"), DSNEnv: r.stringDefault("NPS_MYSQL_DSN", "mysql_dsn_env")}
+	cfg.AccessLog = AccessLogConfig{Enabled: r.boolDefault(true, "access_log"), RetentionDays: r.intDefault(30, "access_log_retention_days")}
 
 	cfg.App = AppConfig{
 		Name:               r.stringDefault("nps", "appname"),
