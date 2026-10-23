@@ -55,7 +55,7 @@ var managementShellTemplate = template.Must(template.New("management-shell").Par
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NPS Management</title>
+  <title>远程管理</title>
   {{.HeadCustomCode}}
   {{range .Assets.Styles}}<link rel="stylesheet" href="{{.}}">
   {{end}}
@@ -135,12 +135,12 @@ var managementShellTemplate = template.Must(template.New("management-shell").Par
     var pages = Array.isArray(payload.pages) ? payload.pages.filter(function (page) { return page && page.navigation; }) : [];
     var actions = Array.isArray(payload.actions) ? payload.actions : [];
 
-    document.title = text(app.name, "NPS") + " Management";
+    document.title = "远程管理";
 
     var hero = el("section", "hero");
     var heroCard = el("div", "hero-card");
     append(heroCard,
-      el("h1", "hero-title", text(app.name, "NPS") + " Management"),
+      el("h1", "hero-title", "远程管理"),
       el("p", "hero-sub", "Server-hosted management shell. Current pages remain available while the frontend transitions to React."),
       append(el("div", "hero-meta"),
         el("span", "chip", "mode: " + text(ui.mode, "hybrid")),

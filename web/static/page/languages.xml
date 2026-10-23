@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <content>
 
-	<application>NPS</application>
+	<application>远程管理</application>
 
 	<default>en-US</default>
 
@@ -11,16 +11,16 @@
 	</languages>
 
 	<lang id="title-admin">
-		<zh-CN>NPS 管理</zh-CN>
-		<en-US>NPS Admin</en-US>
+		<zh-CN>远程管理</zh-CN>
+		<en-US>远程管理 Admin</en-US>
 	</lang>
 	<lang id="title-login">
-		<zh-CN>NPS 登录</zh-CN>
-		<en-US>NPS Login</en-US>
+		<zh-CN>远程管理 登录</zh-CN>
+		<en-US>远程管理 Login</en-US>
 	</lang>
 	<lang id="title-register">
-		<zh-CN>NPS 注册</zh-CN>
-		<en-US>NPS Register</en-US>
+		<zh-CN>远程管理 注册</zh-CN>
+		<en-US>远程管理 Register</en-US>
 	</lang>
 
 	<lang id="scheme-host">
@@ -1106,8 +1106,8 @@
 		<en-US>Only socks5 , web, HTTP forward proxy</en-US>
 	</lang>
 	<lang id="info-register">
-		<zh-CN>注册到 NPS</zh-CN>
-		<en-US>Register to NPS</en-US>
+		<zh-CN>注册到远程管理</zh-CN>
+		<en-US>Register to 远程管理</en-US>
 	</lang>
 	<lang id="info-suchashost">
 		<zh-CN>例如 a.proxy.com</zh-CN>
@@ -1226,8 +1226,8 @@
 		<en-US>One per line: IP, CIDR, IPv4 prefix wildcard (e.g. 192.168.*), geoip:cn, geoip:!cn, geoip:private, or ext-ip:file:code for another file in the geodata directory. Lines starting with # are comments.</en-US>
 	</lang>
 	<lang id="info-globaliplist">
-		<zh-CN>全局名单相当于 nps 前面的防火墙，作用于所有进入 nps 的连接：客户端连接（bridge）、所有隧道和域名转发、Web 管理界面（P2P 探测端口除外）。被拒绝的地址连管理界面也无法打开，修改前请确认不会把自己挡在外面（误操作时可手动编辑 conf/global.json 恢复）。限制谁能访问哪个内网服务，请在客户端或隧道、域名转发中配置。</zh-CN>
-		<en-US>The global lists are the firewall in front of nps and apply to every connection to it: client connections (bridge), all tunnels and hosts, and this web interface (not the P2P probe port). A denied address cannot open the web interface either, so make sure you do not lock yourself out (edit conf/global.json to recover). To limit who may reach an internal service, configure the client, tunnel or host.</en-US>
+		<zh-CN>全局名单相当于远程管理前面的防火墙，作用于所有进入远程管理的连接：客户端连接（bridge）、所有隧道和域名转发、Web 管理界面（P2P 探测端口除外）。被拒绝的地址连管理界面也无法打开，修改前请确认不会把自己挡在外面（误操作时可手动编辑 conf/global.json 恢复）。限制谁能访问哪个内网服务，请在客户端或隧道、域名转发中配置。</zh-CN>
+		<en-US>The global lists are the firewall in front of 远程管理 and apply to every connection to it: client connections (bridge), all tunnels and hosts, and this web interface (not the P2P probe port). A denied address cannot open the web interface either, so make sure you do not lock yourself out (edit conf/global.json to recover). To limit who may reach an internal service, configure the client, tunnel or host.</en-US>
 	</lang>
 	<lang id="info-suchasaclrules">
 		<zh-CN>例如&#10;1.2.3.4&#10;10.0.0.0/8&#10;192.168.*&#10;geoip:cn</zh-CN>
@@ -1242,8 +1242,8 @@
 		<en-US>Registered IPs Only</en-US>
 	</lang>
 	<lang id="info-registeredonly">
-		<zh-CN>开启后，访问者除了要通过名单，还必须先登记 IP：在访问者设备上执行 npc register，或用该客户端的登记口令、vkey 在登记页面登记，或登录本管理界面（管理员对所有客户端有效）。登记只保存在内存中，nps 重启后需要重新登记。</zh-CN>
-		<en-US>When on, visitors must also have registered their IP: with npc register on their device, with the client's registration key or vkey on the registration page, or by logging in to this web interface (an administrator's login counts for every client). Registrations are kept in memory and end when nps restarts.</en-US>
+		<zh-CN>开启后，访问者除了要通过名单，还必须先登记 IP：在访问者设备上执行 npc register，或用该客户端的登记口令、vkey 在登记页面登记，或登录本管理界面（管理员对所有客户端有效）。登记只保存在内存中，远程管理重启后需要重新登记。</zh-CN>
+		<en-US>When on, visitors must also have registered their IP: with npc register on their device, with the client's registration key or vkey on the registration page, or by logging in to this web interface (an administrator's login counts for every client). Registrations are kept in memory and end when 远程管理 restarts.</en-US>
 	</lang>
 	<lang id="word-registerkey">
 		<zh-CN>登记口令</zh-CN>
@@ -1374,8 +1374,8 @@
 	</lang>
 
     <lang id="info-tunnelmaxconn">
-        <zh-CN>0 表示不限。与客户端总连接数限制同时生效；TCP 按连接、UDP 按会话计数，SOCKS5 UDP 跟随控制连接计数。仅限制经过 nps 转发的连接，不限制 P2P 直连。</zh-CN>
-        <en-US>0 means unlimited. Applies together with the client limit: TCP connections, UDP sessions, and SOCKS5 UDP control connections. Applies to nps forwarding, not direct P2P traffic.</en-US>
+        <zh-CN>0 表示不限。与客户端总连接数限制同时生效；TCP 按连接、UDP 按会话计数，SOCKS5 UDP 跟随控制连接计数。仅限制经过远程管理转发的连接，不限制 P2P 直连。</zh-CN>
+        <en-US>0 means unlimited. Applies together with the client limit: TCP connections, UDP sessions, and SOCKS5 UDP control connections. Applies to 远程管理 forwarding, not direct P2P traffic.</en-US>
     </lang>
 
     <lang id="word-globalmaxconn">

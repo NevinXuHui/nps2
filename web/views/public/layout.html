@@ -95,6 +95,14 @@
                     <span class="nav-label" langtag="scheme-file"></span></a>
                 </li>
                 {{if eq true .isAdmin}}
+                <li class="{{if eq "database" .menu}}active{{end}}">
+                    <a href="{{.web_base_url}}/global/database" class="d-flex align-items-center">
+                    <i class="fa fa-database fa-lg fa-fw"></i><span class="nav-label">数据库连接</span></a>
+                </li>
+                <li class="{{if eq "accesslogs" .menu}}active{{end}}">
+                    <a href="{{.web_base_url}}/global/accesslogs" class="d-flex align-items-center">
+                    <i class="fa fa-list-alt fa-lg fa-fw"></i><span class="nav-label">访问记录</span></a>
+                </li>
                 <li class="{{if eq "global" .menu}}active{{end}}">
                     <a href="{{.web_base_url}}/global/index" class="d-flex align-items-center">
                     <i class="fa fa-cog fa-lg fa-fw"></i>

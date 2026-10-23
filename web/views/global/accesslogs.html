@@ -1,0 +1,63 @@
+<div class="wrapper wrapper-content animated fadeInRight">
+  <div class="ibox">
+    <div class="ibox-title"><h5>访问记录</h5></div>
+    <div class="ibox-content">
+      <p>查询每次连接及 HTTP 请求。流入指访问者发送的数据，流出指返回访问者的数据；HTTP 流量为正文大小。加密直通仅显示连接信息。来源国家/地区由本地 GeoIP 数据判断，仅供参考。</p>
+      <form id="access-filters" class="form-inline" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">
+        <label>客户端 ID <input class="form-control" name="client_id" type="number" style="width:100px"></label>
+        <label>隧道 ID <input class="form-control" name="tunnel_id" type="number" min="1" style="width:100px"></label>
+        <label>域名记录 ID <input class="form-control" name="host_id" type="number" min="1" style="width:100px"></label>
+        <label>来源 IP <input class="form-control" name="source_ip" placeholder="IPv4 / IPv6"></label>
+        <label>类型 <select class="form-control" name="kind"><option value="">全部</option><option value="connection">连接</option><option value="http">HTTP 请求</option></select></label>
+        <label>状态 <select class="form-control" name="state"><option value="">全部</option><option value="active">进行中</option><option value="closed">已结束</option><option value="error">异常</option><option value="interrupted">重启中断</option></select></label>
+        <label>HTTP 状态码 <input class="form-control" name="status_code" type="number" min="100" max="599" style="width:100px"></label>
+        <label>开始 <input class="form-control" name="from" type="datetime-local"></label>
+        <label>结束 <input class="form-control" name="until" type="datetime-local"></label>
+        <button class="btn btn-primary" type="submit">查询</button>
+      </form>
+      <p id="access-status" role="status"></p>
+      <table id="access-table"></table>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var table = $('#access-table');
+  function esc(v) { return $('<div>').text(v == null ? '' : String(v)).html(); }
+  function date(v) { return v ? esc(new Date(v).toLocaleString()) : '—'; }
+  function bytes(v) { return esc(Number(v || 0).toLocaleString()) + ' B'; }
+  table.bootstrapTable({
+    url: '{{.web_base_url}}/api/v1/global/accesslogs', method: 'get',
+    pagination: true, sidePagination: 'server', pageSize: 50, pageList: [20,50,100,200],
+    search: true, showRefresh: true, escape: true, detailView: true,
+    queryParams: function (p) {
+      $('#access-filters').serializeArray().forEach(function (v) {
+        if (v.value) { p[v.name] = (v.name === 'from' || v.name === 'until') ? new Date(v.value).toISOString() : v.value; }
+      });
+      return p;
+    },
+    responseHandler: function (r) {
+      $('#access-status').text(r.enabled ? ('共 ' + r.total + ' 条匹配记录；点击行首展开详细数据。') : '访问记录未开启。');
+      return r;
+    },
+    onLoadError: function () { $('#access-status').text('加载失败，请检查登录状态、时间范围或存储服务。'); },
+    detailFormatter: function (_, r) {
+      var labels = {id:'记录 ID',parent_id:'关联连接 ID',listener:'监听地址',target:'目标地址',protocol:'协议',ended_at:'结束时间',error:'异常原因'};
+      return Object.keys(labels).map(function (k) { return '<p><strong>' + labels[k] + '：</strong> ' + esc(r[k] || '—') + '</p>'; }).join('');
+    },
+    columns: [
+      {field:'started_at',title:'开始时间',formatter:date},
+      {field:'kind',title:'类型'}, {field:'client_id',title:'客户端'},
+      {field:'tunnel_id',title:'隧道'}, {field:'host_id',title:'域名 ID'},
+      {field:'source',title:'来源'},
+      {field:'source_country',title:'国家/地区',formatter:function (v, r) { return esc(v || '未知') + (r.source_country_code ? ' (' + esc(r.source_country_code) + ')' : ''); }},
+      {field:'target',title:'目标'},
+      {field:'state',title:'状态'}, {field:'duration_ms',title:'时长（ms）'},
+      {field:'bytes_in',title:'流入',formatter:bytes}, {field:'bytes_out',title:'流出',formatter:bytes},
+      {field:'method',title:'HTTP 方法'}, {field:'domain',title:'域名'},
+      {field:'path',title:'路径'}, {field:'status_code',title:'HTTP 状态码'}
+    ]
+  });
+  $('#access-filters').on('submit',function (e) { e.preventDefault(); table.bootstrapTable('refresh',{pageNumber:1}); });
+})();
+</script>
