@@ -6,6 +6,7 @@
     * [介绍](introduction.md)
     * [使用](nps_use.md)
     * [配置文件](server_config.md)
+    * [MySQL 与访问记录](storage_and_access_logs.md)
     * [增强功能](nps_extend.md)
 
 * 客户端
