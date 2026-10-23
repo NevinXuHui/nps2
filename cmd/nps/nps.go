@@ -187,6 +187,18 @@ func main() {
 		logType = "file"
 	}
 	logs.Init(logType, logLevel, logPath, logMaxSize, logMaxFiles, logMaxDays, logCompress, logColor)
+	if cmd == "migrate-mysql" {
+		if err := migrateMySQL(cfg); err != nil {
+			log.Fatal("MySQL migration failed: ", err)
+		}
+		fmt.Println("Imported clients, tunnels, hosts and global settings into MySQL; source files were preserved")
+		return
+	}
+	if cmd == "" || cmd == "service" {
+		if err := initPersistence(cfg); err != nil {
+			log.Fatal("Persistence initialization failed: ", err)
+		}
+	}
 	s, err := service.New(prg, svcConfig)
 	if err != nil {
 		logs.Error("service function disabled %v", err)

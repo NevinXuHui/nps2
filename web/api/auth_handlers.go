@@ -46,7 +46,7 @@ func (a *App) bootstrapPayloadWithShellAssets(c Context, shellAssets ui.Manageme
 	payload := BootstrapPayload{
 		Status: 1,
 		App: BootstrapApp{
-			Name:           cfg.App.Name,
+			Name:           "远程管理",
 			Version:        info.Version,
 			Year:           info.Year,
 			WebBaseURL:     cfg.Web.BaseURL,

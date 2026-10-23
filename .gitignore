@@ -15,3 +15,7 @@ conf/*.download
 # Persistent instance secrets
 instance.key
 .instance-key-*
+
+# Track optional NPS persistence initialization source
+!cmd/nps/
+!cmd/nps/*.go
