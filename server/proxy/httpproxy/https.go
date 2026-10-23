@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx/tlsconn"
+	"github.com/djylb/nps/lib/accesslog"
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/crypt"
@@ -226,8 +227,15 @@ func checkHTTPAndRedirect(c net.Conn, rb []byte) {
 }
 
 func (s *HttpsServer) handleHttpsProxy(host *file.Host, c net.Conn, rb []byte, sni string) {
+	audit := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "tls_passthrough", ClientID: host.Client.Id, HostID: host.Id, Domain: sni, Source: c.RemoteAddr().String(), Listener: c.LocalAddr().String()})
+	defer audit.Finish(nil)
+	if audit != nil {
+		c = &accesslog.CountConn{Conn: c, Session: audit}
+	}
+
 	release, err := s.AcquireForwarding(host.Client, host.ControlGroup())
 	if err != nil {
+		audit.SetError(err)
 		logs.Debug("Client id %d, host id %d, error %v during https connection", host.Client.Id, host.Id, err)
 		_ = c.Close()
 		return
@@ -236,6 +244,7 @@ func (s *HttpsServer) handleHttpsProxy(host *file.Host, c net.Conn, rb []byte, s
 
 	targetAddr, err := host.Target.GetRandomTarget()
 	if err != nil {
+		audit.SetError(err)
 		logs.Warn("%v", err)
 		_ = c.Close()
 		return
@@ -244,12 +253,19 @@ func (s *HttpsServer) handleHttpsProxy(host *file.Host, c net.Conn, rb []byte, s
 	task := file.NewTunnelByHost(host, s.HttpsPort)
 	// DealClient owns the connection and closes it.
 	//noinspection GoResourceLeak
-	_ = s.DealClient(conn.NewConn(c), host.Client, targetAddr, rb, common.ConnTCP, nil, []*file.Flow{host.Flow, host.Client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task)
+	audit.SetError(s.DealClient(conn.NewConn(c), host.Client, targetAddr, rb, common.ConnTCP, nil, []*file.Flow{host.Flow, host.Client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task))
 }
 
 func (s *HttpsServer) handleTlsProxy(host *file.Host, tlsConn net.Conn, sni string) {
+	audit := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "tls_offload", ClientID: host.Client.Id, HostID: host.Id, Domain: sni, Source: tlsConn.RemoteAddr().String(), Listener: tlsConn.LocalAddr().String()})
+	defer audit.Finish(nil)
+	if audit != nil {
+		tlsConn = &accesslog.CountConn{Conn: tlsConn, Session: audit}
+	}
+
 	release, err := s.AcquireForwarding(host.Client, host.ControlGroup())
 	if err != nil {
+		audit.SetError(err)
 		logs.Debug("Client id %d, host id %d, TLS-only check failed: %v", host.Client.Id, host.Id, err)
 		_ = tlsConn.Close()
 		return
@@ -258,6 +274,7 @@ func (s *HttpsServer) handleTlsProxy(host *file.Host, tlsConn net.Conn, sni stri
 
 	targetAddr, err := host.Target.GetRandomTarget()
 	if err != nil {
+		audit.SetError(err)
 		logs.Warn("%v", err)
 		_ = tlsConn.Close()
 		return
@@ -266,7 +283,7 @@ func (s *HttpsServer) handleTlsProxy(host *file.Host, tlsConn net.Conn, sni stri
 	task := file.NewTunnelByHost(host, s.HttpsPort)
 	// DealClient owns the connection and closes it.
 	//noinspection GoResourceLeak
-	_ = s.DealClient(conn.NewConn(tlsConn), host.Client, targetAddr, nil, common.ConnTCP, nil, []*file.Flow{host.Flow, host.Client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task)
+	audit.SetError(s.DealClient(conn.NewConn(tlsConn), host.Client, targetAddr, nil, common.ConnTCP, nil, []*file.Flow{host.Flow, host.Client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task))
 }
 
 func (s *HttpsServer) Close() error {

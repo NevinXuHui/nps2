@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx"
+	"github.com/djylb/nps/lib/accesslog"
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/file"
@@ -126,6 +127,16 @@ func (s *TunnelModeServer) handleConn(c net.Conn) {
 	if c == nil {
 		return
 	}
+	var audit *accesslog.Session
+	if s.Bridge.IsServer() && accesslog.Default() != nil {
+		target := ""
+		if s.Task.Target != nil {
+			target = s.Task.Target.TargetStr
+		}
+		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: s.Task.Mode, ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Source: c.RemoteAddr().String(), Listener: c.LocalAddr().String(), Target: target})
+		c = &accesslog.CountConn{Conn: c, Session: audit}
+	}
+	defer audit.Finish(nil)
 	remove, err := s.activeConnections.Add(c)
 	if err != nil {
 		_ = c.Close()
@@ -139,6 +150,7 @@ func (s *TunnelModeServer) handleConn(c net.Conn) {
 	if s.Bridge.IsServer() {
 		release, err := s.AcquireForwarding(s.Task.Client, s.Task.ControlGroup())
 		if err != nil {
+			audit.SetError(err)
 			logs.Warn("client Id %d, task Id %d, error %v, when tcp connection", s.Task.Client.Id, s.Task.Id, err)
 			_ = c.Close()
 			return
@@ -147,7 +159,7 @@ func (s *TunnelModeServer) handleConn(c net.Conn) {
 	}
 	logs.Trace("new tcp connection,local port %d,client %d,remote address %v", s.Task.Port, s.Task.Client.Id, c.RemoteAddr())
 
-	_ = s.process(conn.NewConn(c), s)
+	audit.SetError(s.process(conn.NewConn(c), s))
 }
 
 func (s *TunnelModeServer) usesSocks5UDP() bool {
@@ -246,6 +258,7 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 		},
 		Transport: transport,
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			accesslog.FromContext(req.Context()).SetError(err)
 			if err == io.EOF {
 				//logs.Info("ErrorHandler: io.EOF encountered, writing 521")
 				rw.WriteHeader(521)
@@ -297,6 +310,18 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 				})
 			}
 			idleMu.Unlock()
+		}()
+		meta := accesslog.Record{ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Target: req.URL.Host}
+		if cc, ok := c.Conn.(*accesslog.CountConn); ok {
+			meta.ParentID = cc.Session.Snapshot().ID
+		}
+		w, req, finish := accesslog.HTTP(w, req, meta)
+		defer finish()
+		defer func() {
+			if v := recover(); v != nil {
+				accesslog.FromContext(req.Context()).SetError(errors.New("HTTP handler aborted"))
+				panic(v)
+			}
 		}()
 		proxy.ServeHTTP(w, req)
 	})

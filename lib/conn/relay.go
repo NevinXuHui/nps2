@@ -30,8 +30,12 @@ func Join(visitor, client net.Conn, flows []*file.Flow, task *file.Tunnel, remot
 // until either direction ends, closes both, and returns the bytes written
 // out to the visitor and in from it. See Join for flows, task and remote.
 func relay(client, visitor io.ReadWriteCloser, flows []*file.Flow, task *file.Tunnel, remote string) (out, in int64) {
-	out, in, _ = netx.Relay(context.Background(), client, visitor,
+	var err error
+	out, in, err = netx.Relay(context.Background(), client, visitor,
 		netx.WithRelayFlows(relayFlow(flows, task, remote, false), relayFlow(flows, task, remote, true)))
+	if observer, ok := visitor.(interface{ ObserveRelayError(error) }); ok {
+		observer.ObserveRelayError(err)
+	}
 	return out, in
 }
 

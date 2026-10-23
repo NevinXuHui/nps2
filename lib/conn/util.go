@@ -235,6 +235,9 @@ func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Ra
 		logs.Debug("Sending Proxy Protocol v%d header to backend: %v -> %v", proxyProtocol, proxyHeader.Source, proxyHeader.Destination)
 		if _, err := proxyHeader.WriteTo(connHandle); err != nil {
 			logs.Warn("failed to write proxy protocol header: %v", err)
+			if observer, ok := conn2.(interface{ ObserveRelayError(error) }); ok {
+				observer.ObserveRelayError(err)
+			}
 			_ = conn1.Close()
 			_ = conn2.Close()
 			return
@@ -243,6 +246,9 @@ func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Ra
 	if rb != nil {
 		if _, err := connHandle.Write(rb); err != nil {
 			logs.Warn("failed to write buffered pre-read data: %v", err)
+			if observer, ok := conn2.(interface{ ObserveRelayError(error) }); ok {
+				observer.ObserveRelayError(err)
+			}
 			_ = conn1.Close()
 			_ = conn2.Close()
 			return

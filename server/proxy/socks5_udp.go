@@ -11,6 +11,7 @@ import (
 
 	"github.com/djylb/netx"
 	"github.com/djylb/netx/socks5"
+	"github.com/djylb/nps/lib/accesslog"
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/file"
@@ -359,6 +360,9 @@ func (r *socks5UDPRegistry) collectIdleSessions(now time.Time, idleTimeout time.
 }
 
 type socks5UDPSession struct {
+	auditMu       sync.Mutex
+	audits        map[string]*accesslog.Session
+	auditWG       sync.WaitGroup
 	registry      *socks5UDPRegistry
 	control       net.Conn
 	framed        *netx.FramedConn
@@ -459,10 +463,21 @@ func (s *socks5UDPSession) start() {
 	s.wg.Add(2)
 	go s.writeToTunnelLoop()
 	go s.readFromTunnelLoop()
+	s.auditWG.Add(1)
+	go func() {
+		defer s.auditWG.Done()
+		s.wg.Wait()
+		s.auditMu.Lock()
+		defer s.auditMu.Unlock()
+		for _, audit := range s.audits {
+			audit.Finish(nil)
+		}
+	}()
 }
 
 func (s *socks5UDPSession) Wait() {
 	s.wg.Wait()
+	s.auditWG.Wait()
 }
 
 func (s *socks5UDPSession) Close() {
@@ -504,7 +519,7 @@ func (s *socks5UDPSession) writeToTunnelLoop() {
 	for pkt := range s.packetCh {
 		// The client endpoint decodes the datagram; checking it here
 		// keeps malformed and fragmented ones out of the tunnel.
-		dst, _, err := socks5.DecodeDatagram(pkt.buf[:pkt.n])
+		dst, payload, err := socks5.DecodeDatagram(pkt.buf[:pkt.n])
 		if err != nil {
 			putUDPPacketBuf(pkt.buf)
 			logs.Debug("drop socks5 udp datagram from %s: %v", s.controlRemoteAddr(), err)
@@ -524,13 +539,16 @@ func (s *socks5UDPSession) writeToTunnelLoop() {
 			putUDPPacketBuf(pkt.buf)
 			continue
 		}
+		audit := s.auditFor(dst.String())
 		if _, err := s.framed.Write(pkt.buf[:pkt.n]); err != nil {
+			audit.SetError(err)
 			putUDPPacketBuf(pkt.buf)
 			logs.Debug("write socks5 udp frame to tunnel error: %v", err)
 			discardOnly = true
 			s.Close()
 			continue
 		}
+		audit.Add(int64(pkt.n-payload), 0)
 		s.touch()
 		putUDPPacketBuf(pkt.buf)
 	}
@@ -545,6 +563,11 @@ func (s *socks5UDPSession) readFromTunnelLoop() {
 	for {
 		n, err := s.framed.Read(buf)
 		if err != nil || n <= 0 || n > len(buf) {
+			s.auditMu.Lock()
+			for _, audit := range s.audits {
+				audit.NoteIOError(err)
+			}
+			s.auditMu.Unlock()
 			logs.Debug("read socks5 udp frame from tunnel error: %v", err)
 			s.Close()
 			return
@@ -554,13 +577,44 @@ func (s *socks5UDPSession) readFromTunnelLoop() {
 			logs.Debug("drop socks5 udp response without bound client addr")
 			continue
 		}
+		dst, payload, decodeErr := socks5.DecodeDatagram(buf[:n])
+		var audit *accesslog.Session
+		if decodeErr == nil {
+			audit = s.auditFor(dst.String())
+		}
 		if _, err := s.registry.listener.WriteTo(buf[:n], addr); err != nil {
+			audit.SetError(err)
 			logs.Warn("write socks5 udp response to client error: %v", err)
 			s.Close()
 			return
 		}
+		audit.Add(0, int64(n-payload))
 		s.touch()
 	}
+}
+
+// Each association may carry datagrams to several destinations. Keep their
+// payload counters separate; sessions end when both relay loops stop.
+func (s *socks5UDPSession) auditFor(target string) *accesslog.Session {
+	if !s.registry.bridge.IsServer() || accesslog.Default() == nil {
+		return nil
+	}
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	if s.audits == nil {
+		s.audits = make(map[string]*accesslog.Session)
+	}
+	if a := s.audits[target]; a != nil {
+		return a
+	}
+	source := s.controlRemoteAddr()
+	if addr := s.clientAddr(); addr != nil {
+		source = addr.String()
+	}
+	task := s.registry.task
+	a := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "socks5_udp", ClientID: task.Client.Id, TunnelID: task.Id, Source: source, Target: target})
+	s.audits[target] = a
+	return a
 }
 
 func (s *socks5UDPSession) bindClientAddr(addr *net.UDPAddr) string {

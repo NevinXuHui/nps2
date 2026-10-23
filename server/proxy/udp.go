@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx"
+	"github.com/djylb/nps/lib/accesslog"
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/file"
@@ -128,12 +129,19 @@ func (s *UdpModeServer) Start() error {
 
 func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 	key := addr.String()
+	var audit *accesslog.Session
+	if s.Bridge.IsServer() && accesslog.Default() != nil {
+		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "udp", ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Source: key, Listener: s.listener.LocalAddr().String(), Target: s.Task.Target.TargetStr})
+	}
+	defer audit.Finish(nil)
+	var backReader sync.WaitGroup
 	defer func() {
 		ent.cancel()
 		s.entries.CompareAndDelete(key, ent)
 		if ent.conn != nil {
 			_ = ent.conn.Close()
 		}
+		backReader.Wait()
 		for {
 			select {
 			case pkt := <-ent.ch:
@@ -147,11 +155,13 @@ func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 	if s.Bridge.IsServer() {
 		release, err := s.AcquireForwarding(s.Task.Client, s.Task.ControlGroup())
 		if err != nil {
+			audit.SetError(err)
 			logs.Warn("client Id %d, task Id %d flow/conn limit: %v", s.Task.Client.Id, s.Task.Id, err)
 			return
 		}
 		defer release()
 		if err := conn.CheckFlowLimits(s.Task.Flow, "Task"); err != nil {
+			audit.SetError(err)
 			logs.Warn("client Id %d, task Id %d flow/conn limit: %v", s.Task.Client.Id, s.Task.Id, err)
 			return
 		}
@@ -160,6 +170,7 @@ func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 	link := conn.NewLink(common.ConnUDP, s.Task.Target.TargetStr, s.Task.Client.Cnf.Crypt, s.Task.Client.Cnf.Compress, key, isLocal)
 	clientConn, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
 	if err != nil {
+		audit.SetError(err)
 		logs.Trace("SendLinkInfo error: %v", err)
 		return
 	}
@@ -173,7 +184,9 @@ func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 
 	// The back-channel reader blocks without a deadline; it is released by
 	// closing ent.conn when the worker returns.
+	backReader.Add(1)
 	go func() {
+		defer backReader.Done()
 		// One datagram per read, which a short buffer would truncate.
 		buf := common.BufPool.Get()
 		defer common.BufPool.Put(buf)
@@ -181,15 +194,19 @@ func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 		for {
 			nr, err := ent.conn.Read(buf)
 			if err != nil {
+				audit.NoteIOError(err)
 				logs.Trace("back-channel read error: %v", err)
 				ent.cancel()
 				return
 			}
 			ent.touch()
-			if _, err := s.listener.WriteTo(buf[:nr], addr); err != nil {
+			if n, err := s.listener.WriteTo(buf[:nr], addr); err != nil {
+				audit.NoteIOError(err)
 				logs.Warn("error writing back to client: %v", err)
 				ent.cancel()
 				return
+			} else {
+				audit.Add(0, int64(n))
 			}
 		}
 	}()
@@ -227,10 +244,12 @@ func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 			})
 
 			if _, err := ent.conn.Write(data); err != nil {
+				audit.NoteIOError(err)
 				putUDPPacketBuf(pkt.buf)
 				ent.cancel()
 				return
 			}
+			audit.Add(int64(pkt.n), 0)
 			putUDPPacketBuf(pkt.buf)
 		}
 	}

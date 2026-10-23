@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/djylb/nps/lib/accesslog"
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/file"
@@ -103,6 +104,17 @@ func abortRequest() {
 }
 
 func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
+	w, r, finish := accesslog.HTTP(w, r, accesslog.Record{})
+	defer finish()
+	audit := accesslog.FromContext(r.Context())
+	defer func() {
+		if v := recover(); v != nil {
+			audit.SetError(fmt.Errorf("HTTP handler aborted"))
+			audit.Finish(nil)
+			panic(v)
+		}
+	}()
+
 	// Get host
 	host, err := file.GetDb().GetInfoByHost(r.Host, r)
 	if err != nil || host.IsClose {
@@ -117,6 +129,14 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	audit.Update(func(r *accesslog.Record) {
+		r.ClientID = host.Client.Id
+		r.HostID = host.Id
+		if host.Target != nil {
+			r.Target = host.Target.TargetStr
+		}
+	})
+	audit.Checkpoint()
 	// source access lists
 	if proxy.SourceDeniedString(r.RemoteAddr, host.Client, &host.SourceLists, "host "+strconv.Itoa(host.Id)+" ("+host.Host+")") {
 		abortRequest()
@@ -263,6 +283,7 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			accesslog.FromContext(req.Context()).SetError(err)
 			s.HttpProxyCache.Remove(host.Id)
 			if err == io.EOF {
 				logs.Info("ErrorHandler: io.EOF encountered, writing 521")
@@ -301,6 +322,8 @@ func (s *HttpServer) handleWebsocket(w http.ResponseWriter, r *http.Request, hos
 	logs.Info("%s websocket request, method %s, host %s, url %s, remote address %s, target %s", r.URL.Scheme, r.Method, r.Host, r.URL.Path, r.RemoteAddr, targetAddr)
 	isLocal := s.AllowLocalProxy && host.Target.LocalProxy || host.Client.Id < 0
 	link := conn.NewLink("tcp", targetAddr, host.Client.Cnf.Crypt, host.Client.Cnf.Compress, r.RemoteAddr, isLocal)
+	audit := accesslog.FromContext(r.Context())
+	audit.Update(func(r *accesslog.Record) { r.Target = targetAddr })
 	targetConn, err := s.Bridge.SendLinkInfo(host.Client.Id, link, nil)
 	if err != nil {
 		logs.Info("handleWebsocket: connection to target %s failed: %v", link.Host, err)
@@ -385,6 +408,7 @@ func (s *HttpServer) handleWebsocket(w http.ResponseWriter, r *http.Request, hos
 		return
 	}
 
+	audit.Update(func(r *accesslog.Record) { r.StatusCode = resp.StatusCode })
 	clientConn, clientBuf, err := hijacker.Hijack()
 	if err != nil {
 		_ = netConn.Close()
@@ -430,6 +454,7 @@ func (s *HttpServer) handleWebsocket(w http.ResponseWriter, r *http.Request, hos
 		clientConn = conn.NewConn(clientConn).SetRb(pending)
 	}
 
+	clientConn = &accesslog.CountConn{Conn: clientConn, Session: audit}
 	conn.Join(clientConn, netConn, []*file.Flow{host.Flow, host.Client.Flow}, s.Task, r.RemoteAddr)
 }
 
@@ -578,7 +603,7 @@ func (s *HttpServer) DialContext(ctx context.Context, _, _ string) (net.Conn, er
 			_ = flowConn.SetWriteDeadline(time.Time{})
 		}
 	}
-	return flowConn, nil
+	return &accesslog.TargetConn{Conn: flowConn, Target: targetAddr}, nil
 }
 
 func (s *HttpServer) DialTlsContext(ctx context.Context, network, addr string) (net.Conn, error) {

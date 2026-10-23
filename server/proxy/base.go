@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/djylb/byterate"
+	"github.com/djylb/nps/lib/accesslog"
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/file"
@@ -130,6 +131,9 @@ func (s *BaseServer) AcquireForwarding(client *file.Client, group *byterate.Grou
 
 func (s *BaseServer) DealClient(c *conn.Conn, client *file.Client, addr string,
 	rb []byte, tp string, f func(), flows []*file.Flow, proxyProtocol int, localProxy bool, task *file.Tunnel) error {
+	if cc, ok := c.Conn.(*accesslog.CountConn); ok {
+		cc.Session.Update(func(r *accesslog.Record) { r.Target = addr })
+	}
 	target, link, isLocal, err := s.openClientLink(c, client, addr, tp, localProxy, task)
 	if err != nil {
 		_ = c.Close()
