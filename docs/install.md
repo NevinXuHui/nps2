@@ -56,6 +56,80 @@ nps update
 ```
 
 ### 2.2 NPC
+
+#### 本项目自编译客户端一键安装
+
+在源码目录构建下载包：
+
+```bash
+bash scripts/package-npc.sh
+```
+
+默认构建 Linux amd64、arm64、386 和 macOS amd64、arm64；可通过
+`CLIENT_TARGETS="linux/amd64 linux/arm64"` 指定构建目标。发布目录为
+`dist/npc-download/release`，包含客户端包、SHA256 文件和独立安装脚本。
+当前下载服务使用 `https://files.nevinxu.site/download/`，默认读取
+`/srv/files/npc`。重新构建后，将发布目录中的文件同步至该目录。
+
+在需要安装 npc 的机器上执行：
+
+```bash
+curl -fsSL https://files.nevinxu.site/download/install-npc.sh | sudo sh -s -- --enroll-token '安装授权码'
+```
+
+安装脚本自动识别系统和架构，校验 SHA256 并验证程序可运行，默认安装到
+`/usr/local/bin/npc`，保留已有 `/etc/nps/conf` 配置。
+默认通过 NPS 接口创建客户端，备注直接使用安装设备的 `hostname`，取得 vkey 后注册并启动系统服务。
+同时自动创建一条 TCP 隧道，目标为客户端 `127.0.0.1:22`，NPS 监听端口从 `19000–19999` 随机选择。
+分配时排除已配置端口，并由 NPS 校验实际端口占用；端口冲突时重新选择。
+重复安装复用同一客户端的 SSH 隧道，结束时显示端口及 `ssh -p 端口 用户名@118.31.36.236` 命令。
+重复安装使用 `/etc/nps/conf/npc-device.id` 复用原客户端，避免重复创建。
+安装授权码保存在下载服务器的 `/root/.config/npc-enrollment/install-token.txt`；它仅用于客户端及配套 SSH 隧道注册，
+NPS 管理 API 密钥保留在服务端 `/etc/npc-enrollment/config.json`，不会写入公开脚本。
+默认只使用 `https://files.nevinxu.site/download` 中的自编译包，不会回落到上游发布版本。
+可用 `--download-base URL` 或环境变量 `NPC_DOWNLOAD_BASE` 覆盖下载目录。
+如果主机内核架构与用户空间不一致，可用 `--arch` 手动指定包架构。
+
+使用已经创建的客户端时，可提供现有 vkey：
+
+```bash
+curl -fsSL https://files.nevinxu.site/download/install-npc.sh | sudo sh -s -- \
+  --service --server 118.31.36.236:实际端口 --vkey '实际密钥' --type tcp
+```
+
+使用 `--install-only` 只安装程序与配置，不创建客户端、不启动服务。
+查看全部参数：`sh install-npc.sh --help`。
+
+卸载 npc（自动识别 `Npc`、`npc` 及自定义 systemd 服务，停止客户端进程并删除发现的程序，默认保留配置）：
+
+```bash
+curl -fsSL https://files.nevinxu.site/download/uninstall-npc.sh | sudo sh -s --
+```
+
+全部卸载（同时清理发现的 NPC 配置、日志及 `/opt/npc`、`/usr/local/npc`、`/etc/npc` 专用目录）：
+
+```bash
+curl -fsSL https://files.nevinxu.site/download/uninstall-npc.sh | sudo sh -s -- --all
+```
+
+追加 `--dry-run` 可先预览操作。NPS 服务端文件及 `/etc/nps` 中共享的 `multi_account.conf` 保留。
+仅清理 NPC 配置文件可用 `--purge-config`。
+限定卸载目录可使用 `--bin-dir /实际程序目录 --config-dir /实际配置目录`；`--no-service` 跳过服务管理，仍会停止所选程序的进程。
+
+#### File Browser 与公开下载共用端口
+
+当前文件服务器统一通过 `https://files.nevinxu.site/` 访问：根路径为 File Browser 网页管理，
+`/download/` 公开提供 `/srv/files/npc` 中的安装包和脚本。
+域名代理到统一入口 `18091`；File Browser 后端通过 Unix socket 接入，原 `18090` 服务已停用。
+
+```bash
+curl -fsSL https://files.nevinxu.site/download/install-npc.sh | sudo sh -s -- --enroll-token '安装授权码'
+```
+
+网页管理需要登录，公开下载路径只允许读取。
+
+#### 上游发布包安装
+
 ```bash
 # Install
 wget -qO- https://fastly.jsdelivr.net/gh/djylb/nps@master/install.sh | sudo sh -s npc
