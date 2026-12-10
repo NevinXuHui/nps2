@@ -46,11 +46,11 @@ type accessLists struct {
 
 // validate checks the rules and returns them in canonical form.
 func (in AccessListInput) validate(scope acl.Scope) (accessLists, error) {
-	black, err := acl.NormalizeSource(scope, splitRuleLines(in.Black))
+	black, err := acl.ValidateSource(scope, splitRuleLines(in.Black))
 	if err != nil {
 		return accessLists{}, &accessListError{list: "blacklist", err: err}
 	}
-	white, err := acl.NormalizeSource(scope, splitRuleLines(in.White))
+	white, err := acl.ValidateSource(scope, splitRuleLines(in.White))
 	if err != nil {
 		return accessLists{}, &accessListError{list: "whitelist", err: err}
 	}

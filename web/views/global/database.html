@@ -2,9 +2,15 @@
   <div class="ibox">
     <div class="ibox-title"><h5>数据库连接</h5></div>
     <div class="ibox-content">
+      {{if .cluster_enabled}}
+      <div class="alert alert-info">集群节点 {{.cluster_node}} 的数据库连接由服务启动配置管理，此页面只读。</div>
+      {{end}}
       <p id="database-active" class="help-block">正在读取当前连接…</p>
+      <p id="database-source" class="help-block"></p>
       <div id="database-pending" class="alert alert-warning" hidden>存在待生效配置，请重启远程管理服务 后检查连接。</div>
+      {{if not .cluster_enabled}}
       <p>保存后需重启远程管理服务 生效。切换存储或数据库不会自动迁移已有业务数据，请先完成数据迁移。</p>
+      {{end}}
       <form id="database-form" autocomplete="off">
         <fieldset id="database-fields" disabled>
           <div class="form-group"><label for="database-driver">存储方式</label>
@@ -17,13 +23,13 @@
             </div>
             <div class="form-group"><label for="database-name">数据库名</label><input id="database-name" name="database" class="form-control" maxlength="64" required></div>
             <div class="form-group"><label for="database-user">用户名</label><input id="database-user" name="username" class="form-control" autocomplete="off" required></div>
-            <div class="form-group"><label for="database-password">密码</label><input id="database-password" name="password" class="form-control" type="password" autocomplete="new-password"><span id="database-password-hint" class="help-block"></span></div>
-            <div class="checkbox"><label><input name="clear_password" type="checkbox" value="true">清空已保存的数据库密码</label></div>
+            <div class="form-group"><label for="database-password">密码</label><input id="database-password" name="password" class="form-control" type="password" autocomplete="new-password"><span id="database-password-hint" class="help-block" style="display:block"></span></div>
+            <div class="checkbox database-edit-control"><label><input name="clear_password" type="checkbox" value="true">清空已保存的数据库密码</label></div>
             <div class="form-group"><label for="database-tls">加密连接</label><select id="database-tls" name="tls" class="form-control"><option value="false">关闭 TLS（本机连接）</option><option value="true">启用 TLS 并验证服务端证书</option></select></div>
             <p id="database-custom" class="help-block" hidden>当前连接使用自定义套接字或 TLS 配置，请在服务端修改。</p>
           </div>
-          <button class="btn btn-default" type="button" id="database-test">测试连接</button>
-          <button class="btn btn-primary" type="submit">保存配置</button>
+          <button class="btn btn-default database-edit-control" type="button" id="database-test">测试连接</button>
+          <button class="btn btn-primary database-edit-control" type="submit">保存配置</button>
         </fieldset>
       </form>
       <p id="database-result" role="status" aria-live="polite" style="margin-top:16px"></p>
@@ -32,7 +38,7 @@
 </div>
 <script>
 (function () {
-  var form = $('#database-form'), fields = $('#database-fields'), editable = true;
+  var form = $('#database-form'), fields = $('#database-fields'), editable = true, readOnly = false;
   var endpoint = '{{.web_base_url}}/api/v1/global/database';
   function toggle() {
     var mysql = $('#database-driver').val() === 'mysql';
@@ -41,18 +47,28 @@
   }
   function load() {
     return $.getJSON(endpoint).done(function (r) {
-      var v = r.saved, a = r.active;
+      var a = r.active, v = r.read_only ? a : r.saved;
+      if (!a || !v) { $('#database-result').text('连接信息未返回，请检查服务端版本。'); return; }
+      readOnly = !!r.read_only;
       editable = v.editable;
       $('#database-active').text(a.driver === 'mysql' ? ('当前运行：MySQL · ' + a.host + ':' + a.port + ' / ' + a.database + ' · 用户 ' + a.username) : '当前运行：本地文件存储');
       $('#database-pending').prop('hidden', !r.restart_required);
+      var sources = {web:'Web 保存的本机配置',environment:'环境变量',env:'环境变量',config:'服务启动配置'};
+      $('#database-source').text((r.node ? '当前节点：' + r.node + ' · ' : '') + '配置来源：' + (sources[a.source] || a.source || '服务启动配置'));
       ['driver','host','port','database','username','tls'].forEach(function (k) { form.find('[name="' + k + '"]').val(v[k]); });
       form.find('[name="password"]').val(''); form.find('[name="clear_password"]').prop('checked',false);
-      $('#database-password-hint').text(v.password_set ? '已设置密码，留空则保留原密码。' : '尚未设置密码。');
-      $('#database-custom').prop('hidden',editable);
-      fields.prop('disabled',false); toggle();
+      $('#database-password').toggle(!readOnly);
+      $('#database-password-hint').text(v.password_set ? (readOnly ? '已设置密码（不回显）。' : '已设置密码，留空则保留原密码。') : '尚未设置密码。');
+      $('#database-custom').prop('hidden',editable || readOnly);
+      $('.database-edit-control').toggle(!readOnly);
+      if (v.tls && !form.find('[name="tls"] option').filter(function () { return this.value === v.tls; }).length) {
+        form.find('[name="tls"]').append($('<option>').val(v.tls).text(v.tls)).val(v.tls);
+      }
+      fields.prop('disabled',readOnly); toggle();
     }).fail(function (xhr) { $('#database-result').text((xhr.responseJSON || {}).error || '读取配置失败，请检查登录状态。'); });
   }
   function send(action) {
+    if (readOnly) return;
     if (!form[0].reportValidity()) return;
     if (editable === false && $('#database-driver').val() === 'mysql') { $('#database-result').text('请通过服务端修改此自定义连接。'); return; }
     var values = form.serialize();

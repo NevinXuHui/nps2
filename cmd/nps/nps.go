@@ -91,20 +91,21 @@ func main() {
 	svcConfig := newServiceConfig()
 	prg := &nps{exit: make(chan struct{})}
 
-	// update needs no config, so a broken config file can still be replaced
+	// Confirm non-cluster mode before allowing an official binary replacement.
 	if cmd == "update" || cmd == "update-force" {
 		logs.Init("stdout", "info", "", 0, 0, 0, false, true)
+		if err := loadOfficialUpdateConfig(servercfg.LoadDefault); err != nil {
+			logs.Error("%v", err)
+			os.Exit(1)
+		}
 		var s service.Service
 		if svc, err := service.New(prg, svcConfig); err == nil {
 			s = svc
 		} else {
 			logs.Warn("service function disabled %v", err)
 		}
-		// The config only tells where the geodata files are kept.
-		if servercfg.LoadDefault() == nil {
-			cfg := servercfg.Current()
-			install.SetGeoDataPaths(common.GetPath(cfg.App.GeoIPPath), common.GetPath(cfg.App.GeoSitePath))
-		}
+		cfg := servercfg.Current()
+		install.SetGeoDataPaths(common.GetPath(cfg.App.GeoIPPath), common.GetPath(cfg.App.GeoSitePath))
 		update := install.UpdateNps
 		if cmd == "update-force" {
 			update = install.ForceUpdateNps
@@ -135,7 +136,7 @@ func main() {
 	install.SetGeoDataPaths(geoIPPath, geoSitePath)
 	if cmd == "update-geo" {
 		logs.Init("stdout", "info", "", 0, 0, 0, false, true)
-		res, err := install.UpdateGeoData(geoIPPath, geoSitePath)
+		res, err := install.UpdateAllGeoData(geoIPPath, geoSitePath)
 		if err != nil {
 			logs.Error("update geodata failed: %v", err)
 			os.Exit(1)

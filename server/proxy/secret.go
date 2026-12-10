@@ -26,13 +26,14 @@ func NewSecretServer(bridge NetBridge, task *file.Tunnel, allowLocalProxy, allow
 }
 
 func (s *SecretServer) HandleSecret(src net.Conn) (result error) {
+	client := s.Task.ClientSnapshot()
 	var audit *accesslog.Session
 	if s.Bridge.IsServer() && accesslog.Default() != nil {
-		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: s.Task.Mode, ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Source: src.RemoteAddr().String(), Listener: src.LocalAddr().String()})
+		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: s.Task.Mode, ClientID: client.Id, TunnelID: s.Task.Id, Source: src.RemoteAddr().String(), Listener: src.LocalAddr().String()})
 	}
 	defer func() { audit.Finish(result) }()
 
-	release, err := s.AcquireForwarding(s.Task.Client, s.Task.ControlGroup())
+	release, err := s.AcquireForwarding(client, s.Task.ControlGroupForClient(client))
 	if err != nil {
 		_ = src.Close()
 		return err
@@ -80,10 +81,10 @@ func (s *SecretServer) HandleSecret(src net.Conn) (result error) {
 			}
 		}
 	}
-	localProxy = s.AllowLocalProxy && localProxy || s.Task.Client.Id < 0
+	localProxy = s.AllowLocalProxy && localProxy || client.Id < 0
 	audit.Update(func(r *accesslog.Record) { r.Target = host; r.Protocol = connType })
-	link := conn.NewLink(connType, host, s.Task.Client.Cnf.Crypt, s.Task.Client.Cnf.Compress, c.Conn.RemoteAddr().String(), localProxy)
-	target, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
+	link := conn.NewLink(connType, host, client.Cnf.Crypt, client.Cnf.Compress, c.Conn.RemoteAddr().String(), localProxy)
+	target, err := s.Bridge.SendLinkInfo(client.Id, link, s.Task)
 	if err != nil {
 		_ = c.Close()
 		logs.Warn("failed to get backend connection: %v", err)
@@ -118,6 +119,6 @@ func (s *SecretServer) HandleSecret(src net.Conn) (result error) {
 		}
 	}
 	visitor = &accesslog.CountConn{Conn: visitor, Session: audit}
-	conn.CopyWaitGroup(target, visitor, link.Crypt, link.Compress, s.Task.Client.Rate, []*file.Flow{s.Task.Flow, s.Task.Client.Flow}, true, proxyProtocol, rb, s.Task, localProxy, false)
+	conn.CopyWaitGroup(target, visitor, link.Crypt, link.Compress, client.Rate, []*file.Flow{s.Task.Flow, client.Flow}, true, proxyProtocol, rb, s.Task, localProxy, false)
 	return nil
 }

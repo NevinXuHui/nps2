@@ -130,3 +130,21 @@ func TestLiveStatusFieldsAndOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveStatusWaitingClientTransitions(t *testing.T) {
+	owner := &file.Client{Id: 1, Flow: &file.Flow{}}
+	task := &file.Tunnel{Id: 10, Client: owner, Status: true, WaitingClient: true, Revision: 9, AppliedRevision: 9}
+	app := &App{Services: webservice.Services{Authz: webservice.DefaultAuthorizationService{}, Index: liveIndex{tunnels: map[int]*file.Tunnel{10: task}}}}
+	for _, waiting := range []bool{true, false} {
+		task.WaitingClient = waiting
+		c := &liveContext{actor: UserActor("user", []int{1}), rateResponseContext: rateResponseContext{rateInputContext: rateInputContext{values: map[string]string{"resource": "tunnel", "items": `[{"id":10,"fields":["WaitingClient","Status","RunStatus","Revision","AppliedRevision","ApplyState","ApplyError"]}]`}}}}
+		app.LiveStatus(c)
+		if c.status != 200 {
+			t.Fatalf("waiting runtime request: status=%d", c.status)
+		}
+		rows := c.response.(map[string]interface{})["rows"].([]map[string]interface{})
+		if len(rows) != 1 || rows[0]["WaitingClient"] != waiting || rows[0]["Status"] != true || rows[0]["Revision"] != int64(9) || rows[0]["AppliedRevision"] != int64(9) {
+			t.Fatalf("incorrect runtime transition: %+v", rows)
+		}
+	}
+}

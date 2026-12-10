@@ -21,7 +21,7 @@ func TestSocks5UDPTunnelHonoursClientRate(t *testing.T) {
 	defer func() { _ = control.Close() }()
 	defer func() { _ = controlPeer.Close() }()
 
-	session := &socks5UDPSession{registry: registry, control: control, timeout: time.Minute}
+	session := &socks5UDPSession{registry: registry, client: task.ClientSnapshot(), control: control, timeout: time.Minute}
 	if err := session.openTunnel(); err != nil {
 		t.Fatalf("openTunnel: %v", err)
 	}

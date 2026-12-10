@@ -4,6 +4,11 @@
             <h3 class="ibox-title" langtag="page-clientedit"></h3>
             <div class="ibox-content">
                 <form class="form-horizontal resource-form">
+ {{if .cluster_enabled}}
+ <input type="hidden" name="expected_revision" value="{{.c.Revision}}">
+ <div class="alert alert-info">所属节点：{{.c.Node}}；配置版本：{{.c.Revision}}。编辑保留所属节点。</div>
+ {{end}}
+
                     <div class="resource-form-tools">
                         <button class="btn btn-sm btn-outline-secondary" type="button" onclick="setResourceSectionsExpanded(this.form, true)">
                             <i class="fa fa-angle-double-down" aria-hidden="true"></i> <span langtag="word-expandadvanced"></span>
@@ -162,14 +167,14 @@
                             <div class="form-group" id="blackiplist">
                                 <label class="control-label font-bold" langtag="word-blackiplist"></label>
                                 <div class="col-sm-12">
-                                    <textarea class="form-control" langtag="info-suchasaclrules" name="blackiplist" placeholder="" rows="4">{{.BlackIpList}}</textarea>
+                                    {{template "geoip-list" (geoIPList "blackiplist" .BlackIpList 4)}}
                                     <span class="help-block m-b-none" langtag="info-iplistrules"></span>
                                 </div>
                             </div>
                             <div class="form-group" id="whiteiplist">
                                 <label class="control-label font-bold" langtag="word-whiteiplist"></label>
                                 <div class="col-sm-12">
-                                    <textarea class="form-control" langtag="info-suchasaclrules" name="whiteiplist" placeholder="" rows="4">{{.WhiteIpList}}</textarea>
+                                    {{template "geoip-list" (geoIPList "whiteiplist" .WhiteIpList 4)}}
                                     <span class="help-block m-b-none" langtag="info-iplistrules"></span>
                                 </div>
                             </div>
@@ -263,7 +268,7 @@
                             <button class="btn btn-secondary" onclick="goback()" type="button">
                                 <i class="fa fa-fw fa-lg fa-window-close"></i> <span langtag="word-cancel"></span>
                             </button>
-                            <button class="btn btn-success" onclick="submitform('add', '{{.web_base_url}}/client/edit', $('form').serializeArray())" type="button">
+                            <button class="btn btn-success" onclick="submitform('add', '{{.web_base_url}}/client/edit', serializeAccessListForm($(this).closest('form')))" type="button">
                                 <i class="fa fa-fw fa-lg fa-save"></i><span langtag="word-save"></span>
                             </button>
                         </div>

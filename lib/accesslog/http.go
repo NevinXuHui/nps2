@@ -29,6 +29,7 @@ func HTTP(w http.ResponseWriter, r *http.Request, meta Record) (http.ResponseWri
 	meta.Method = r.Method
 	meta.Domain = r.Host
 	meta.Path = r.URL.EscapedPath()
+	meta.VisitorOS, meta.VisitorBrowser = visitorAgent(r.UserAgent())
 	a := Start(meta)
 	if r.Body != nil {
 		r.Body = &bodyReader{ReadCloser: r.Body, session: a}

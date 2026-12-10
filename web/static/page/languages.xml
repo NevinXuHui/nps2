@@ -1218,12 +1218,44 @@
 		<en-US>Applies when both lists are set. Blacklist first: addresses on the blacklist are denied, others are allowed only if they are on the whitelist. Whitelist first: addresses on the whitelist are allowed, others are allowed unless they are on the blacklist. With one list only, both priorities are the same.</en-US>
 	</lang>
 	<lang id="info-iplistrules">
-		<zh-CN>每行一条：IP、CIDR（如 10.0.0.0/8）、IPv4 前缀通配（如 192.168.*）、geoip:cn、geoip:!cn（取反）、geoip:private，# 开头为注释。访问需依次通过全局、客户端、隧道或域名三层名单，上级拒绝的访问下级无法放行。</zh-CN>
-		<en-US>One per line: IP, CIDR (e.g. 10.0.0.0/8), IPv4 prefix wildcard (e.g. 192.168.*), geoip:cn, geoip:!cn (negated), geoip:private. Lines starting with # are comments. Access has to pass the global, client and tunnel or host lists in turn; what a higher level denies, a lower level cannot allow.</en-US>
+		<zh-CN>每行一条规则。按来源 IP 的国家或地区限制访问时，填写 geoip:cn、geoip:us 等代码，具体代码由 geoip.dat 提供。也支持 IP、CIDR、IPv4 前缀通配（如 192.168.*）、geoip:!cn（取反）、geoip:private 和以 # 开头的注释。访问需通过全局、客户端及对应隧道或域名的名单。</zh-CN>
+		<en-US>Enter one rule per line. To filter by the source IP's country or region, enter rules such as geoip:cn or geoip:us using codes available in geoip.dat. IP addresses, CIDR ranges, IPv4 prefix wildcards (e.g. 192.168.*), geoip:!cn (negation), geoip:private and comments starting with # are also supported. Access must pass the global, client and relevant tunnel or host lists.</en-US>
+	</lang>
+	<lang id="word-geoip-picker">
+		<zh-CN>国家和地区（可搜索、多选）</zh-CN>
+		<en-US>Countries and regions (search and select multiple)</en-US>
+	</lang>
+	<lang id="word-city-picker">
+		<zh-CN>搜索并选择城市</zh-CN>
+		<en-US>Search and select cities</en-US>
+	</lang>
+	<lang id="info-city-picker-search">
+		<zh-CN>城市或省份（如杭州）</zh-CN>
+		<en-US>City, province or region</en-US>
+	</lang>
+	<lang id="info-city-picker-loading">
+		<zh-CN>正在搜索城市…</zh-CN>
+		<en-US>Searching cities…</en-US>
+	</lang>
+	<lang id="info-city-picker-empty">
+		<zh-CN>没有找到匹配的城市</zh-CN>
+		<en-US>No matching cities</en-US>
+	</lang>
+	<lang id="info-city-picker-error">
+		<zh-CN>城市搜索不可用，请检查 Geo 数据或重试</zh-CN>
+		<en-US>City search unavailable. Check the Geo data or try again.</en-US>
+	</lang>
+	<lang id="info-city-picker-remove">
+		<zh-CN>移除城市</zh-CN>
+		<en-US>Remove city</en-US>
+	</lang>
+	<lang id="info-geoip-picker-unavailable">
+		<zh-CN>国家和地区选项不可用，请检查 GeoIP 数据。</zh-CN>
+		<en-US>No countries or regions available. Check the GeoIP database.</en-US>
 	</lang>
 	<lang id="info-globaliplistrules">
-		<zh-CN>每行一条：IP、CIDR、IPv4 前缀通配（如 192.168.*）、geoip:cn、geoip:!cn、geoip:private，也可用 ext-ip:文件名:代码 引用 Geo 数据目录下的其他文件，# 开头为注释。</zh-CN>
-		<en-US>One per line: IP, CIDR, IPv4 prefix wildcard (e.g. 192.168.*), geoip:cn, geoip:!cn, geoip:private, or ext-ip:file:code for another file in the geodata directory. Lines starting with # are comments.</en-US>
+		<zh-CN>每行一条规则。按来源 IP 的国家或地区限制访问时，填写 geoip:cn、geoip:us 等代码，具体代码由 geoip.dat 提供。也支持 IP、CIDR、IPv4 前缀通配（如 192.168.*）、geoip:!cn（取反）、geoip:private、ext-ip:文件名:代码 和以 # 开头的注释。</zh-CN>
+		<en-US>Enter one rule per line. To filter by the source IP's country or region, enter rules such as geoip:cn or geoip:us using codes available in geoip.dat. IP addresses, CIDR ranges, IPv4 prefix wildcards (e.g. 192.168.*), geoip:!cn (negation), geoip:private, ext-ip:file:code and comments starting with # are also supported.</en-US>
 	</lang>
 	<lang id="info-globaliplist">
 		<zh-CN>全局名单相当于远程管理前面的防火墙，作用于所有进入远程管理的连接：客户端连接（bridge）、所有隧道和域名转发、Web 管理界面（P2P 探测端口除外）。被拒绝的地址连管理界面也无法打开，修改前请确认不会把自己挡在外面（误操作时可手动编辑 conf/global.json 恢复）。限制谁能访问哪个内网服务，请在客户端或隧道、域名转发中配置。</zh-CN>
@@ -1322,8 +1354,8 @@
 		<en-US>Paused</en-US>
 	</lang>
 	<lang id="word-connectionhistory">
-		<zh-CN>近期上线/离线</zh-CN>
-		<en-US>Recent connections</en-US>
+		<zh-CN>上线/离线历史</zh-CN>
+		<en-US>Connection history</en-US>
 	</lang>
 	<lang id="word-lastonlinetime">
 		<zh-CN>上次在线时间</zh-CN>

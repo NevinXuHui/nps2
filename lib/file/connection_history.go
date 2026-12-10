@@ -15,7 +15,7 @@ type ConnectionEvent struct {
 	OfflineTime string
 }
 
-// ConnectionHistory keeps a bounded, concurrency-safe persisted session history.
+// ConnectionHistory keeps a concurrency-safe persisted session history.
 type ConnectionHistory struct {
 	mu     sync.RWMutex
 	events []ConnectionEvent
@@ -25,6 +25,9 @@ type ConnectionHistory struct {
 func connectionHistoryLimit() int { return servercfg.Current().Runtime.ClientHistoryLimit }
 
 func (h *ConnectionHistory) trimLocked(limit int) {
+	if limit < 0 {
+		return
+	}
 	if limit == 0 {
 		h.events = nil
 		return

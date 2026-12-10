@@ -67,8 +67,12 @@ func ProtectedActionCatalog(app *App) []ActionSpec {
 		return nil
 	}
 	return []ActionSpec{
+		{Controller: "index", Name: "clusternodes", Method: http.MethodGet, APIPath: "/api/v1/index/clusternodes", LegacyPath: "/index/clusternodes", Protected: true, Handler: app.ClusterNodes},
+		{Controller: "index", Name: "clustercommand", Method: http.MethodGet, APIPath: "/api/v1/index/clustercommand", LegacyPath: "/index/clustercommand", Protected: true, Handler: app.ClusterCommandStatus},
+		{Controller: "client", Name: "disconnect", Method: http.MethodPost, APIPath: "/api/v1/client/disconnect", LegacyPath: "/client/disconnect", Permission: webservice.PermissionClientsStatus, Ownership: ActionOwnershipClient, Protected: true, Handler: app.DisconnectClusterClient},
 		{Controller: "live", Name: "status", Method: http.MethodPost, APIPath: "/api/v1/live/status", LegacyPath: "/live/status", Protected: true, Handler: app.LiveStatus},
 		{Controller: "index", Name: "stats", Method: http.MethodGet, APIPath: "/api/v1/index/stats", LegacyPath: "/index/stats", Protected: true, Handler: app.DashboardStats},
+		{Controller: "index", Name: "cities", Method: http.MethodGet, APIPath: "/api/v1/index/cities", LegacyPath: "/index/cities", Protected: true, Handler: app.SearchCities},
 		{Controller: "index", Name: "updateserver", Method: http.MethodPost, APIPath: "/api/v1/index/updateserver", LegacyPath: "/index/updateserver", Permission: webservice.PermissionManagementAdmin, Protected: true, Handler: app.UpdateServer},
 		{Controller: "index", Name: "gettunnel", Method: http.MethodPost, APIPath: "/api/v1/index/gettunnel", LegacyPath: "/index/gettunnel", Permission: webservice.PermissionTunnelsRead, ClientScope: true, Protected: true, Handler: app.GetTunnel},
 		{Controller: "index", Name: "add", Method: http.MethodPost, APIPath: "/api/v1/index/add", LegacyPath: "/index/add", Permission: webservice.PermissionTunnelsCreate, ClientScope: true, Protected: true, Handler: app.AddTunnel},

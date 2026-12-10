@@ -70,6 +70,17 @@ func InitFromDb() {
 		}
 	}
 
+	if file.ClusterEnabled() {
+		file.GetDb().JsonDb.Hosts.Range(func(_, v any) bool {
+			h := v.(*file.Host)
+			if file.ClusterOwns(h.Node) {
+				h.Lock()
+				h.AppliedRevision = h.Revision
+				h.Unlock()
+			}
+			return true
+		})
+	}
 	//Add a public password
 	if vkey := cfg.Runtime.PublicVKey; vkey != "" {
 		c := file.NewClient(vkey, true, true)
@@ -79,7 +90,9 @@ func InitFromDb() {
 	}
 	//Initialize services in server-side files
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		if value.(*file.Tunnel).Status {
+		if file.ClusterEnabled() && file.ClusterOwns(value.(*file.Tunnel).Node) {
+			applyClusterTask(value.(*file.Tunnel))
+		} else if value.(*file.Tunnel).Status && file.ClusterOwns(value.(*file.Tunnel).Node) {
 			_ = AddTask(value.(*file.Tunnel))
 		}
 		return true
@@ -96,24 +109,11 @@ func DealBridgeTask() {
 				HttpProxyCache.Remove(h.Id)
 			}
 		case t := <-Bridge.OpenTask:
-			if t != nil {
-				//_ = AddTask(t)
-				_ = StopServer(t.Id)
-				if err := StartTask(t.Id); err != nil {
-					logs.Error("StartTask(%d) error: %v", t.Id, err)
-				}
-			}
+			restartNPCTask(t)
 		case t := <-Bridge.CloseTask:
-			if t != nil {
-				_ = StopServer(t.Id)
-			}
-		case id := <-Bridge.CloseClient:
-			DelTunnelAndHostByClientId(id, true)
-			if v, ok := file.GetDb().JsonDb.Clients.Load(id); ok {
-				if v.(*file.Client).NoStore {
-					_ = file.GetDb().DelClient(id)
-				}
-			}
+			closeNPCTask(t)
+		case snapshot := <-Bridge.CloseClient:
+			cleanupDisconnectedClient(snapshot)
 		//case tunnel := <-Bridge.OpenTask:
 		//	_ = StartTask(tunnel.Id)
 		case s := <-Bridge.SecretChan:
@@ -213,7 +213,9 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 	case "udp":
 		service = proxy.NewUdpModeServer(Bridge, c, allowLocalProxy)
 	case "webServer":
+		startClusterWorker()
 		InitFromDb()
+		startOfflineListenerWorker()
 		t := &file.Tunnel{
 			Port:   0,
 			Mode:   "httpHostServer",
@@ -235,32 +237,73 @@ func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
 
 // StopServer stop server
 func StopServer(id int) error {
-	if t, err := file.GetDb().GetTask(id); err != nil {
+	taskLifecycleMu.Lock()
+	t, err := file.GetDb().GetTask(id)
+	if err != nil {
+		taskLifecycleMu.Unlock()
 		return err
-	} else {
-		t.Status = false
-		logs.Info("close port %d,remark %s,client id %d,task id %d", t.Port, t.Remark, t.Client.Id, t.Id)
-		_ = file.GetDb().UpdateTask(t)
 	}
-	v, ok := RunList.Load(id)
-	if !ok {
-		return errors.New("task is not running")
+	if file.ClusterEnabled() && !t.NoStore {
+		taskLifecycleMu.Unlock()
+		return setClusterTaskStatus(id, false)
 	}
-	if svr, ok := v.(proxy.Service); ok {
-		if err := svr.Close(); err != nil {
-			logs.Warn("stop server id %d error %v", id, err)
-		} else {
-			logs.Info("stop server id %d", id)
-		}
-	}
-	RunList.CompareAndDelete(id, v)
-	return nil
+	defer taskLifecycleMu.Unlock()
+	t.Lock()
+	t.Status = false
+	t.WaitingClient = false
+	t.RunStatus = false
+	t.Unlock()
+	logs.Info("close port %d,remark %s,client id %d,task id %d", t.Port, t.Remark, t.ClientSnapshot().Id, t.Id)
+	closeTaskLocked(id)
+	return file.GetDb().UpdateTask(t)
 }
 
 // AddTask add task. Services that own a listening socket bind it before
-// AddTask returns, so address errors are reported to the caller and a later
-// StopServer always finds the running instance in RunList.
+// AddTask returns, so address errors are reported to the caller. NPC-dependent
+// entries wait without binding while their client is absent from the bridge.
 func AddTask(t *file.Tunnel) error {
+	taskLifecycleMu.Lock()
+	defer taskLifecycleMu.Unlock()
+	err := addTaskLocked(t)
+	if err != nil {
+		setTaskRuntime(t, false, false, err)
+	}
+	return err
+}
+
+func addTaskLocked(t *file.Tunnel) error {
+	if t.Id > 0 && !file.ClusterOwns(t.Node) {
+		return nil
+	}
+	if current, ok := file.GetDb().JsonDb.Tasks.Load(t.Id); t.Id > 0 && (!ok || current != t) {
+		return nil
+	}
+	t.RLock()
+	enabled := t.Status
+	t.RUnlock()
+	if !enabled {
+		return nil
+	}
+	if taskNeedsClient(t) && !taskClientOnline(t) {
+		closeTaskLocked(t.Id)
+		setTaskRuntime(t, false, true, nil)
+		return nil
+	}
+	if existing, ok := RunList.Load(t.Id); ok {
+		switch service := existing.(type) {
+		case *proxy.TunnelModeServer:
+			if service.Task == t {
+				setTaskRuntime(t, true, false, nil)
+				return nil
+			}
+		case *proxy.UdpModeServer:
+			if service.Task == t {
+				setTaskRuntime(t, true, false, nil)
+				return nil
+			}
+		}
+		closeTaskLocked(t.Id)
+	}
 	if t.Mode == "secret" || t.Mode == "p2p" {
 		logs.Info("secret task %s start ", t.Remark)
 		RunList.Store(t.Id, nil)
@@ -285,12 +328,17 @@ func AddTask(t *file.Tunnel) error {
 			_ = oldSvr.Close()
 		}
 	}
+	setTaskRuntime(t, true, false, nil)
 	logs.Info("tunnel task %s start mode：%s port %d", t.Remark, t.Mode, t.Port)
 	go func() {
 		if err := svr.Start(); err != nil && !errors.Is(err, proxy.ErrServerClosed) {
 			logs.Error("taskId %d start error %v", t.Id, err)
-			RunList.CompareAndDelete(t.Id, svr)
+			taskLifecycleMu.Lock()
+			if RunList.CompareAndDelete(t.Id, svr) {
+				setTaskRuntime(t, false, false, err)
+			}
 			_ = svr.Close()
+			taskLifecycleMu.Unlock()
 		}
 	}()
 	return nil
@@ -298,23 +346,45 @@ func AddTask(t *file.Tunnel) error {
 
 // StartTask start task
 func StartTask(id int) error {
+	taskLifecycleMu.Lock()
 	t, err := file.GetDb().GetTask(id)
 	if err != nil {
+		taskLifecycleMu.Unlock()
 		return err
 	}
-	if err = AddTask(t); err != nil {
-		return err
+	if file.ClusterEnabled() && !t.NoStore {
+		taskLifecycleMu.Unlock()
+		return setClusterTaskStatus(id, true)
 	}
+	defer taskLifecycleMu.Unlock()
+	t.Lock()
+	wasEnabled := t.Status
 	t.Status = true
-	_ = file.GetDb().UpdateTask(t)
-	return nil
+	t.Unlock()
+	if err = addTaskLocked(t); err != nil {
+		t.Lock()
+		t.Status = wasEnabled
+		t.Unlock()
+		setTaskRuntime(t, false, false, err)
+		return err
+	}
+	return file.GetDb().UpdateTask(t)
 }
 
 // DelTask delete task
 func DelTask(id int) error {
-	if _, ok := RunList.Load(id); ok {
-		_ = StopServer(id)
+	taskLifecycleMu.Lock()
+	t, err := file.GetDb().GetTask(id)
+	if err != nil {
+		taskLifecycleMu.Unlock()
+		return err
 	}
+	if file.ClusterEnabled() && !t.NoStore {
+		taskLifecycleMu.Unlock()
+		return file.GetDb().DelTask(id)
+	}
+	defer taskLifecycleMu.Unlock()
+	closeTaskLocked(id)
 	return file.GetDb().DelTask(id)
 }
 
@@ -326,7 +396,7 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 		if justDelNoStore && !v.NoStore {
 			return true
 		}
-		if v.Client.Id == clientId {
+		if v.ClientSnapshot().Id == clientId {
 			ids = append(ids, v.Id)
 		}
 		return true
@@ -340,7 +410,7 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 		if justDelNoStore && !v.NoStore {
 			return true
 		}
-		if v.Client.Id == clientId {
+		if v.ClientSnapshot().Id == clientId {
 			ids = append(ids, v.Id)
 		}
 		return true
@@ -354,20 +424,35 @@ func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
 // RequestClientUpdate asks the connected npc of client clientId to update
 // themselves; it returns how many were asked.
 func RequestClientUpdate(clientId int) (int, error) {
+	if file.ClusterEnabled() {
+		if c, e := file.GetDb().GetClient(clientId); e == nil && !file.ClusterOwns(c.Node) {
+			_, e := ClusterCommand(c.Node, "update_client", "clients", clientId)
+			return 0, e
+		}
+	}
 	return Bridge.RequestClientUpdate(clientId)
 }
 
 // DelClientConnect close the client
 func DelClientConnect(clientId int) {
+	if file.ClusterEnabled() {
+		if c, e := file.GetDb().GetClient(clientId); e == nil && !file.ClusterOwns(c.Node) {
+			_, _ = ClusterCommand(c.Node, "disconnect_client", "clients", clientId)
+			return
+		}
+	}
 	Bridge.DelClient(clientId)
 }
 
 func dealClientData() {
+	_ = file.ClusterWithLock(func() error { dealClientDataLocked(); return nil })
+}
+
+func dealClientDataLocked() {
 	//logs.Info("dealClientData.........")
 	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
 		v := value.(*file.Client)
 		if vv, ok := Bridge.Client.Load(v.Id); ok {
-			v.IsConnect = true
 			v.MarkSeen(time.Now())
 			cli := vv.(*bridge.Client)
 			node, ok := cli.GetNodeByUUID(cli.LastUUID)
@@ -379,8 +464,12 @@ func dealClientData() {
 			if count > 1 {
 				ver = fmt.Sprintf("%s(%d)", ver, cli.NodeCount())
 			}
+			v.Lock()
+			v.IsConnect = true
 			v.Version = ver
+			v.Unlock()
 		} else if v.Id <= 0 {
+			v.Lock()
 			if servercfg.Current().Feature.AllowLocalProxy {
 				v.IsConnect = v.Status
 				v.Version = version.VERSION
@@ -394,39 +483,56 @@ func dealClientData() {
 			} else {
 				v.IsConnect = false
 			}
+			v.Unlock()
 		} else {
+			v.Lock()
 			v.IsConnect = false
+			v.Unlock()
 		}
+		v.Lock()
 		v.InletFlow = 0
 		v.ExportFlow = 0
+		v.Unlock()
 		return true
 	})
 	file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		h, ok := value.(*file.Host)
-		if !ok || h == nil || h.Client == nil {
+		if !ok || h == nil || !file.ClusterOwns(h.Node) {
 			return true
 		}
-		c, err := file.GetDb().GetClient(h.Client.Id)
+		client := h.ClientSnapshot()
+		if client == nil {
+			return true
+		}
+		c, err := file.GetDb().GetClient(client.Id)
 		if err != nil {
 			return true
 		}
 		f := h.Flow.Values()
+		c.Lock()
 		c.InletFlow += f.InletFlow
 		c.ExportFlow += f.ExportFlow
+		c.Unlock()
 		return true
 	})
 	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		t, ok := value.(*file.Tunnel)
-		if !ok || t == nil || t.Client == nil {
+		if !ok || t == nil || !file.ClusterOwns(t.Node) {
 			return true
 		}
-		c, err := file.GetDb().GetClient(t.Client.Id)
+		client := t.ClientSnapshot()
+		if client == nil {
+			return true
+		}
+		c, err := file.GetDb().GetClient(client.Id)
 		if err != nil {
 			return true
 		}
 		f := t.Flow.Values()
+		c.Lock()
 		c.InletFlow += f.InletFlow
 		c.ExportFlow += f.ExportFlow
+		c.Unlock()
 		return true
 	})
 	//return
@@ -442,6 +548,10 @@ func flowSession(m time.Duration) {
 }
 
 func storeAll() {
+	if file.ClusterEnabled() {
+		publishClusterRuntime()
+		return
+	}
 	db := file.GetDb().JsonDb
 	for _, store := range []func() error{db.StoreHostToJsonFile, db.StoreTasksToJsonFile, db.StoreClientsToJsonFile, db.StoreGlobalToJsonFile} {
 		if err := store(); err != nil {

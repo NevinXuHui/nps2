@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 
 	"github.com/djylb/nps/bridge"
@@ -35,6 +36,7 @@ type Repository interface {
 	CreateHost(*file.Host) error
 	GetHost(int) (*file.Host, error)
 	SaveHost(*file.Host, string) error
+	SetHostClosed(int, bool) error
 	PersistHosts() error
 	DeleteHostRecord(int) error
 	HostExists(*file.Host) bool
@@ -176,10 +178,17 @@ func (defaultRepository) CreateClient(client *file.Client) error {
 }
 
 func (defaultRepository) GetClient(id int) (*file.Client, error) {
-	return file.GetDb().GetClient(id)
+	value, err := file.GetDb().GetClient(id)
+	if err != nil {
+		return nil, err
+	}
+	return ClusterObjectSnapshot(value)
 }
 
-func (defaultRepository) SaveClient(_ *file.Client) error {
+func (defaultRepository) SaveClient(client *file.Client) error {
+	if file.ClusterEnabled() {
+		return file.GetDb().JsonDb.ClusterSave("clients", client)
+	}
 	return file.GetDb().JsonDb.StoreClientsToJsonFile()
 }
 
@@ -216,7 +225,11 @@ func (defaultRepository) CreateTunnel(tunnel *file.Tunnel) error {
 }
 
 func (defaultRepository) GetTunnel(id int) (*file.Tunnel, error) {
-	return file.GetDb().GetTask(id)
+	value, err := file.GetDb().GetTask(id)
+	if err != nil {
+		return nil, err
+	}
+	return ClusterObjectSnapshot(value)
 }
 
 func (defaultRepository) SaveTunnel(tunnel *file.Tunnel) error {
@@ -232,10 +245,17 @@ func (defaultRepository) CreateHost(host *file.Host) error {
 }
 
 func (defaultRepository) GetHost(id int) (*file.Host, error) {
-	return file.GetDb().GetHostById(id)
+	value, err := file.GetDb().GetHostById(id)
+	if err != nil {
+		return nil, err
+	}
+	return ClusterObjectSnapshot(value)
 }
 
 func (defaultRepository) SaveHost(host *file.Host, oldHost string) error {
+	if file.ClusterEnabled() {
+		return file.GetDb().JsonDb.ClusterSave("hosts", host)
+	}
 	if oldHost != "" && oldHost != host.Host {
 		file.HostIndex.Remove(oldHost, host.Id)
 		file.HostIndex.Add(host.Host, host.Id)
@@ -268,7 +288,7 @@ func (defaultRepository) ClientOwnsTunnel(clientID, tunnelID int) bool {
 		return false
 	}
 	if v, ok := file.GetDb().JsonDb.Tasks.Load(tunnelID); ok {
-		return v.(*file.Tunnel).Client.Id == clientID
+		return v.(*file.Tunnel).ClientSnapshot().Id == clientID
 	}
 	return false
 }
@@ -278,7 +298,7 @@ func (defaultRepository) ClientOwnsHost(clientID, hostID int) bool {
 		return false
 	}
 	if v, ok := file.GetDb().JsonDb.Hosts.Load(hostID); ok {
-		return v.(*file.Host).Client.Id == clientID
+		return v.(*file.Host).ClientSnapshot().Id == clientID
 	}
 	return false
 }
@@ -348,4 +368,82 @@ func (defaultRuntime) ListHosts(offset, limit, clientID int, search, sort, order
 
 func (defaultRuntime) RemoveHostCache(id int) {
 	server.HttpProxyCache.Remove(id)
+}
+
+// ClusterObjectSnapshot isolates drafts from live configuration, including nested pointer fields.
+func ClusterObjectSnapshot[T any](value *T) (*T, error) {
+	if value == nil || !file.ClusterEnabled() {
+		return value, nil
+	}
+	// Runtime refresh and configuration merge use the resource lock when replacing metadata.
+	if locked, ok := any(value).(interface {
+		RLock()
+		RUnlock()
+	}); ok {
+		locked.RLock()
+		defer locked.RUnlock()
+	}
+	var client *file.Client
+	var health *file.Health
+	switch object := any(value).(type) {
+	case *file.Tunnel:
+		client = object.Client
+		health = &object.Health
+	case *file.Host:
+		client = object.Client
+		health = &object.Health
+	}
+	// Health events use their own lock and never hold the resource or client lock.
+	if health != nil {
+		health.RLock()
+		defer health.RUnlock()
+	}
+	if client != nil {
+		client.RLock()
+		defer client.RUnlock()
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	draft := new(T)
+	if err = json.Unmarshal(data, draft); err != nil {
+		return nil, err
+	}
+	return draft, nil
+}
+
+// SetHostClosed changes local desired state at the NPC publication boundary.
+// Durable cluster writes stay outside the local registration lock.
+func (r defaultRepository) SetHostClosed(id int, closed bool) error {
+	var local bool
+	var err error
+	file.WithNPCRegistration(func() {
+		host, lookupErr := file.GetDb().GetHostById(id)
+		if lookupErr != nil {
+			err = ErrHostNotFound
+			return
+		}
+		local = !file.ClusterEnabled() || host.NoStore
+		if local {
+			host.Lock()
+			host.IsClose = closed
+			host.Unlock()
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if local {
+		if file.ClusterEnabled() {
+			return nil
+		}
+		return r.PersistHosts()
+	}
+	host, err := r.GetHost(id)
+	if err != nil {
+		return ErrHostNotFound
+	}
+	host.IsClose = closed
+	return r.SaveHost(host, "")
 }

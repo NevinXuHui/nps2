@@ -65,10 +65,18 @@ func TestRegisterVisitorIP(t *testing.T) {
 func TestCheckRegisterKey(t *testing.T) {
 	a := &file.Client{Id: 1, VerifyKey: "vk-a", RegisterKey: "reg-a"}
 	s := registerTestService(a)
-	for key, dup := range map[string]bool{"": false, "fresh": false, "reg-a": true, "vk-a": true, "vk-self": true} {
+	for key, dup := range map[string]bool{"": false, "fresh": false, "reg-a": true, "vk-a": true, "vk-self": false} {
 		err := s.checkRegisterKey(2, key, "vk-self")
 		if got := errors.Is(err, ErrRegisterKeyDuplicate); got != dup {
 			t.Errorf("key %q: duplicate = %v, want %v", key, got, dup)
+		}
+	}
+	if err := s.checkRegisterKey(1, "vk-a", "vk-a"); err != nil {
+		t.Fatalf("same client shared key rejected: %v", err)
+	}
+	for _, key := range []string{"", "fresh"} {
+		if err := s.checkRegisterKey(2, key, "reg-a"); !errors.Is(err, ErrRegisterKeyDuplicate) {
+			t.Fatalf("new verify key collides with another register key: %v", err)
 		}
 	}
 	if err := s.checkRegisterKey(1, "reg-a", "vk-a"); err != nil {

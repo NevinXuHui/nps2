@@ -163,8 +163,10 @@ func (s DefaultPageService) buildGlobal(input PageBuildInput) (PageBuildResult, 
 	case "index":
 		data["name"] = "global"
 		data["globalNowConn"], _ = file.GlobalConnections()
+		data["globalRevision"] = int64(0)
 		data["globalIpListPriority"] = acl.DenyFirst
 		if global := s.globals().Get(); global != nil {
+			data["globalRevision"] = global.Revision
 			data["globalIpListPriority"] = global.IpListPriority
 			data["globalBlackIpList"] = joinRuleLines(global.BlackIpList)
 			data["globalWhiteIpList"] = joinRuleLines(global.WhiteIpList)
@@ -249,6 +251,13 @@ func managementPageData(system SystemService, input PageBuildInput) map[string]i
 			"system_info_display":        cfg.Feature.SystemInfoDisplay,
 		},
 	}
+	dataCluster := map[string]interface{}{"cluster_enabled": file.ClusterEnabled(), "cluster_node": file.ClusterNode()}
+	if file.ClusterEnabled() {
+		if nodes, err := file.ClusterBackendStore().Nodes(); err == nil {
+			dataCluster["cluster_nodes"] = nodes
+		}
+	}
+
 	if common.IsWindows() {
 		commonData.WindowsSuffix = ".exe"
 	}
@@ -281,7 +290,11 @@ func managementPageData(system SystemService, input PageBuildInput) map[string]i
 		commonData.WSSIP = bridge.WSS.IP
 		commonData.WSSPort = bridge.WSS.Port
 	}
-	return commonData.Map()
+	data := commonData.Map()
+	for key, value := range dataCluster {
+		data[key] = value
+	}
+	return data
 }
 
 // setAccessListData exposes the lists of an edited entry to its template.

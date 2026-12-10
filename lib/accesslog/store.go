@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,31 +25,35 @@ import (
 )
 
 type Record struct {
-	ID         string     `json:"id"`
-	ParentID   string     `json:"parent_id,omitempty"`
-	Kind       string     `json:"kind"`
-	Protocol   string     `json:"protocol"`
-	ClientID   int        `json:"client_id"`
-	TunnelID   int        `json:"tunnel_id"`
-	HostID     int        `json:"host_id"`
-	Source     string     `json:"source"`
-	SourceIP   string     `json:"source_ip"`
-	Listener   string     `json:"listener"`
-	Target     string     `json:"target"`
-	StartedAt  time.Time  `json:"started_at"`
-	EndedAt    *time.Time `json:"ended_at,omitempty"`
-	DurationMS int64      `json:"duration_ms"`
-	BytesIn    int64      `json:"bytes_in"`
-	BytesOut   int64      `json:"bytes_out"`
-	State      string     `json:"state"`
-	Error      string     `json:"error,omitempty"`
-	Method     string     `json:"method,omitempty"`
-	Domain     string     `json:"domain,omitempty"`
-	Path       string     `json:"path,omitempty"`
-	StatusCode int        `json:"status_code,omitempty"`
+	ID             string     `json:"id"`
+	ParentID       string     `json:"parent_id,omitempty"`
+	Kind           string     `json:"kind"`
+	Protocol       string     `json:"protocol"`
+	ClientID       int        `json:"client_id"`
+	TunnelID       int        `json:"tunnel_id"`
+	HostID         int        `json:"host_id"`
+	Source         string     `json:"source"`
+	SourceIP       string     `json:"source_ip"`
+	Listener       string     `json:"listener"`
+	Target         string     `json:"target"`
+	StartedAt      time.Time  `json:"started_at"`
+	EndedAt        *time.Time `json:"ended_at,omitempty"`
+	DurationMS     int64      `json:"duration_ms"`
+	BytesIn        int64      `json:"bytes_in"`
+	BytesOut       int64      `json:"bytes_out"`
+	State          string     `json:"state"`
+	Error          string     `json:"error,omitempty"`
+	Method         string     `json:"method,omitempty"`
+	Domain         string     `json:"domain,omitempty"`
+	Path           string     `json:"path,omitempty"`
+	StatusCode     int        `json:"status_code,omitempty"`
+	VisitorOS      string     `json:"visitor_os,omitempty"`
+	VisitorBrowser string     `json:"visitor_browser,omitempty"`
 }
 
 type Filter struct {
+	// ClientIDs is unrestricted when nil; an empty non-nil set matches nothing.
+	ClientIDs                     []int
 	ClientID, TunnelID, HostID    int
 	SourceIP, Kind, State, Search string
 	StatusCode                    int
@@ -290,12 +295,24 @@ func (s *Store) Query(ctx context.Context, f Filter) (Result, error) {
 }
 
 func matches(r Record, f Filter) bool {
-	return (f.ClientID == 0 || r.ClientID == f.ClientID) && (f.TunnelID == 0 || r.TunnelID == f.TunnelID) && (f.HostID == 0 || r.HostID == f.HostID) && (f.SourceIP == "" || r.SourceIP == f.SourceIP) && (f.Kind == "" || r.Kind == f.Kind) && (f.State == "" || r.State == f.State) && (f.StatusCode == 0 || r.StatusCode == f.StatusCode) && (f.From.IsZero() || !r.StartedAt.Before(f.From)) && (f.Until.IsZero() || !r.StartedAt.After(f.Until)) && (f.Search == "" || strings.Contains(strings.ToLower(r.Target+" "+r.Domain+" "+r.Path+" "+r.Method+" "+r.Error), strings.ToLower(f.Search)))
+	return (f.ClientIDs == nil || slices.Contains(f.ClientIDs, r.ClientID)) && (f.ClientID == 0 || r.ClientID == f.ClientID) && (f.TunnelID == 0 || r.TunnelID == f.TunnelID) && (f.HostID == 0 || r.HostID == f.HostID) && (f.SourceIP == "" || r.SourceIP == f.SourceIP) && (f.Kind == "" || r.Kind == f.Kind) && (f.State == "" || r.State == f.State) && (f.StatusCode == 0 || r.StatusCode == f.StatusCode) && (f.From.IsZero() || !r.StartedAt.Before(f.From)) && (f.Until.IsZero() || !r.StartedAt.After(f.Until)) && (f.Search == "" || strings.Contains(strings.ToLower(r.Target+" "+r.Domain+" "+r.Path+" "+r.Method+" "+r.Error), strings.ToLower(f.Search)))
 }
 
 func sqlFilter(f Filter) (string, []any) {
 	where := []string{"1=1"}
 	args := []any{}
+	if f.ClientIDs != nil {
+		if len(f.ClientIDs) == 0 {
+			where = append(where, "1=0")
+		} else {
+			placeholders := make([]string, len(f.ClientIDs))
+			for i, id := range f.ClientIDs {
+				placeholders[i] = "?"
+				args = append(args, id)
+			}
+			where = append(where, "client_id IN ("+strings.Join(placeholders, ",")+")")
+		}
+	}
 	for _, v := range []struct {
 		column string
 		value  int
@@ -307,7 +324,7 @@ func sqlFilter(f Filter) (string, []any) {
 	}
 	for _, v := range []struct{ column, value string }{{"source_ip", f.SourceIP}, {"kind", f.Kind}, {"state", f.State}} {
 		if v.value != "" {
-			where = append(where, v.column+"=?")
+			where = append(where, "CAST("+v.column+" AS BINARY)=CAST(? AS BINARY)")
 			args = append(args, v.value)
 		}
 	}
@@ -320,7 +337,13 @@ func sqlFilter(f Filter) (string, []any) {
 		args = append(args, f.Until.UTC())
 	}
 	if f.Search != "" {
-		where = append(where, `LOCATE(?, LOWER(CONCAT_WS(' ',JSON_UNQUOTE(JSON_EXTRACT(payload,'$.target')),JSON_UNQUOTE(JSON_EXTRACT(payload,'$.domain')),JSON_UNQUOTE(JSON_EXTRACT(payload,'$.path')),JSON_UNQUOTE(JSON_EXTRACT(payload,'$.method')),JSON_UNQUOTE(JSON_EXTRACT(payload,'$.error'))))) > 0`)
+		// Match the same five strings and four separators as matches(), including
+		// omitted optional fields. Search is literal after Unicode lowercasing.
+		fields := make([]string, 0, 5)
+		for _, field := range []string{"target", "domain", "path", "method", "error"} {
+			fields = append(fields, "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$."+field+"')),'')")
+		}
+		where = append(where, "LOCATE(CAST(? AS BINARY),CAST(LOWER(CONCAT_WS(' ',"+strings.Join(fields, ",")+")) AS BINARY))>0")
 		args = append(args, strings.ToLower(f.Search))
 	}
 	return strings.Join(where, " AND "), args

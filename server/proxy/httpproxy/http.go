@@ -27,6 +27,7 @@ type ctxKey string
 const (
 	ctxRemoteAddr ctxKey = "nps_remote_addr"
 	ctxHost       ctxKey = "nps_host"
+	ctxClient     ctxKey = "nps_client"
 	ctxSNI        ctxKey = "nps_sni"
 )
 
@@ -129,8 +130,9 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	client := host.ClientSnapshot()
 	audit.Update(func(r *accesslog.Record) {
-		r.ClientID = host.Client.Id
+		r.ClientID = client.Id
 		r.HostID = host.Id
 		if host.Target != nil {
 			r.Target = host.Target.TargetStr
@@ -138,7 +140,7 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	})
 	audit.Checkpoint()
 	// source access lists
-	if proxy.SourceDeniedString(r.RemoteAddr, host.Client, &host.SourceLists, "host "+strconv.Itoa(host.Id)+" ("+host.Host+")") {
+	if proxy.SourceDeniedString(r.RemoteAddr, client, &host.SourceLists, "host "+strconv.Itoa(host.Id)+" ("+host.Host+")") {
 		abortRequest()
 	}
 
@@ -173,10 +175,10 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check flow and conn
-	release, err := s.AcquireForwarding(host.Client, host.ControlGroup())
+	release, err := s.AcquireForwarding(client, host.ControlGroupForClient(client))
 	if err != nil {
 		http.Error(w, "Access denied: "+err.Error(), http.StatusTooManyRequests)
-		logs.Warn("Connection limit exceeded, client id %d, host id %d, error %v", host.Client.Id, host.Id, err)
+		logs.Warn("Connection limit exceeded, client id %d, host id %d, error %v", client.Id, host.Id, err)
 		return
 	}
 	defer release()
@@ -186,7 +188,7 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	// such a request only reaches the client if the backend completes the
 	// handshake.
 	authed := true
-	if err := s.Auth(r, nil, host.Client.Cnf.U, host.Client.Cnf.P, host.MultiAccount, host.UserAuth); err != nil {
+	if err := s.Auth(r, nil, client.Cnf.U, client.Cnf.P, host.MultiAccount, host.UserAuth); err != nil {
 		if !isTunnelRequest(r) {
 			logs.Warn("Unauthorized request from %s", r.RemoteAddr)
 			writeUnauthorized(w)
@@ -215,6 +217,7 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithValue(r.Context(), ctxRemoteAddr, r.RemoteAddr)
 	ctx = context.WithValue(ctx, ctxHost, host)
+	ctx = context.WithValue(ctx, ctxClient, client)
 	ctx = context.WithValue(ctx, ctxSNI, sni)
 	r = r.WithContext(ctx)
 
@@ -311,6 +314,7 @@ func (s *HttpServer) handleProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HttpServer) handleWebsocket(w http.ResponseWriter, r *http.Request, host *file.Host, isHttpOnlyRequest, authed bool) {
+	client := requestClient(r.Context(), host)
 	// Get target addr
 	targetAddr, err := host.Target.GetRandomTarget()
 	if err != nil {
@@ -320,17 +324,17 @@ func (s *HttpServer) handleWebsocket(w http.ResponseWriter, r *http.Request, hos
 	}
 
 	logs.Info("%s websocket request, method %s, host %s, url %s, remote address %s, target %s", r.URL.Scheme, r.Method, r.Host, r.URL.Path, r.RemoteAddr, targetAddr)
-	isLocal := s.AllowLocalProxy && host.Target.LocalProxy || host.Client.Id < 0
-	link := conn.NewLink("tcp", targetAddr, host.Client.Cnf.Crypt, host.Client.Cnf.Compress, r.RemoteAddr, isLocal)
+	isLocal := s.AllowLocalProxy && host.Target.LocalProxy || client.Id < 0
+	link := conn.NewLink("tcp", targetAddr, client.Cnf.Crypt, client.Cnf.Compress, r.RemoteAddr, isLocal)
 	audit := accesslog.FromContext(r.Context())
 	audit.Update(func(r *accesslog.Record) { r.Target = targetAddr })
-	targetConn, err := s.Bridge.SendLinkInfo(host.Client.Id, link, nil)
+	targetConn, err := s.Bridge.SendLinkInfo(client.Id, link, nil)
 	if err != nil {
 		logs.Info("handleWebsocket: connection to target %s failed: %v", link.Host, err)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
-	rawConn := conn.GetConn(targetConn, link.Crypt, link.Compress, host.Client.Rate, true, isLocal, host.RateLimiter())
+	rawConn := conn.GetConn(targetConn, link.Crypt, link.Compress, client.Rate, true, isLocal, host.RateLimiter())
 	// Every path below closes netConn, which wraps wsConn, or hands it to the relay.
 	//noinspection GoResourceLeak
 	wsConn := conn.NewRWConn(rawConn)
@@ -455,7 +459,7 @@ func (s *HttpServer) handleWebsocket(w http.ResponseWriter, r *http.Request, hos
 	}
 
 	clientConn = &accesslog.CountConn{Conn: clientConn, Session: audit}
-	conn.Join(clientConn, netConn, []*file.Flow{host.Flow, host.Client.Flow}, s.Task, r.RemoteAddr)
+	conn.Join(clientConn, netConn, []*file.Flow{host.Flow, client.Flow}, s.Task, r.RemoteAddr)
 }
 
 // isTunnelRequest reports whether r asks to turn the connection into a tunnel:
@@ -574,20 +578,21 @@ func (s *HttpServer) DialContext(ctx context.Context, _, _ string) (net.Conn, er
 	//logs.Debug("DialContext: start dialing; network=%s, addr=%s, using targetAddr=%s", network, addr, targetAddr)
 	remote := ctx.Value(ctxRemoteAddr).(string)
 	h := ctx.Value(ctxHost).(*file.Host)
+	client := requestClient(ctx, h)
 	targetAddr, err := h.Target.GetRandomTarget()
 	if err != nil {
 		logs.Warn("No backend found for h: %d Err: %v", h.Id, err)
 		return nil, err
 	}
-	isLocal := s.AllowLocalProxy && h.Target.LocalProxy || h.Client.Id < 0
-	link := conn.NewLink("tcp", targetAddr, h.Client.Cnf.Crypt, h.Client.Cnf.Compress, remote, isLocal)
-	target, err := s.Bridge.SendLinkInfo(h.Client.Id, link, nil)
+	isLocal := s.AllowLocalProxy && h.Target.LocalProxy || client.Id < 0
+	link := conn.NewLink("tcp", targetAddr, client.Cnf.Crypt, client.Cnf.Compress, remote, isLocal)
+	target, err := s.Bridge.SendLinkInfo(client.Id, link, nil)
 	if err != nil {
 		logs.Info("DialContext: connection to host %d (target %s) failed: %v", h.Id, targetAddr, err)
 		return nil, err
 	}
-	rawConn := conn.GetConn(target, link.Crypt, link.Compress, h.Client.Rate, true, isLocal, h.RateLimiter())
-	flowConn := conn.NewFlowConn(rawConn, h.Flow, h.Client.Flow)
+	rawConn := conn.GetConn(target, link.Crypt, link.Compress, client.Rate, true, isLocal, h.RateLimiter())
+	flowConn := conn.NewFlowConn(rawConn, h.Flow, client.Flow)
 	if h.Target.ProxyProtocol != 0 {
 		ra, _ := net.ResolveTCPAddr("tcp", remote)
 		if ra == nil || ra.IP == nil {
@@ -621,4 +626,12 @@ func (s *HttpServer) DialTlsContext(ctx context.Context, network, addr string) (
 	}
 
 	return tlsConn, nil
+}
+
+// requestClient uses the admission snapshot, including asynchronous transport dials.
+func requestClient(ctx context.Context, host *file.Host) *file.Client {
+	if client, ok := ctx.Value(ctxClient).(*file.Client); ok {
+		return client
+	}
+	return host.ClientSnapshot()
 }

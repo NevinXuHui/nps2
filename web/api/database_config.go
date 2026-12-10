@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/storage"
 )
 
@@ -30,7 +31,11 @@ func (a *App) DatabaseConfig(c Context) {
 		c.RespondJSON(500, map[string]string{"error": "当前连接格式无法显示，请检查服务端配置"})
 		return
 	}
-	c.RespondJSON(200, map[string]any{"active": activeView, "saved": savedView, "restart_required": !storage.Equivalent(active, saved)})
+	cluster := file.ClusterEnabled()
+	if cluster {
+		activeView.Editable, savedView.Editable = false, false
+	}
+	c.RespondJSON(200, map[string]any{"active": activeView, "saved": savedView, "restart_required": !storage.Equivalent(active, saved), "cluster": cluster, "read_only": cluster, "node": file.ClusterNode()})
 }
 
 func databaseInput(c Context) storage.ConnectionInput {
@@ -40,6 +45,11 @@ func databaseInput(c Context) storage.ConnectionInput {
 func (a *App) TestDatabase(c Context) { a.configureDatabase(c, false) }
 func (a *App) SaveDatabase(c Context) { a.configureDatabase(c, true) }
 func (a *App) configureDatabase(c Context, save bool) {
+	if file.ClusterEnabled() {
+		c.RespondJSON(409, map[string]string{"error": "集群模式下禁止在线修改或切换数据库连接"})
+		return
+	}
+
 	defaults, envName := a.databaseDefaults()
 	ctx, cancel := context.WithTimeout(c.BaseContext(), 7*time.Second)
 	defer cancel()

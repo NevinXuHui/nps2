@@ -83,8 +83,8 @@ func (s *HttpsServer) selectCert(host *file.Host, sni string) (*tls.Certificate,
 
 	var best *tls.Certificate
 	bestMatch := matchNone
-	if host.Client != nil {
-		file.GetDb().RangeClientCertHosts(host.Client.Id, func(v *file.Host) bool {
+	if client := host.ClientSnapshot(); client != nil {
+		file.GetDb().RangeClientCertHosts(client.Id, func(v *file.Host) bool {
 			if v.Id == host.Id {
 				return true
 			}

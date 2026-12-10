@@ -54,7 +54,7 @@ type Bridge struct {
 	OpenHost           chan *file.Host
 	OpenTask           chan *file.Tunnel
 	CloseTask          chan *file.Tunnel
-	CloseClient        chan int
+	CloseClient        chan *file.DisconnectedResources
 	SecretChan         chan *conn.Secret
 	runList            *sync.Map //map[int]interface{}
 	disconnectTime     int
@@ -67,7 +67,7 @@ func NewTunnel(runList *sync.Map, disconnectTime int) *Bridge {
 		OpenHost:       make(chan *file.Host, 100),
 		OpenTask:       make(chan *file.Tunnel, 100),
 		CloseTask:      make(chan *file.Tunnel, 100),
-		CloseClient:    make(chan int, 100),
+		CloseClient:    make(chan *file.DisconnectedResources, 100),
 		SecretChan:     make(chan *conn.Secret, 100),
 		runList:        runList,
 		disconnectTime: disconnectTime,
@@ -77,25 +77,26 @@ func NewTunnel(runList *sync.Map, disconnectTime int) *Bridge {
 func (s *Bridge) DelClient(id int) {
 	s.presenceMu.Lock()
 	defer s.presenceMu.Unlock()
-	if v, ok := s.Client.Load(id); ok {
-		// Only remove the entry that was loaded: a client reconnecting with
-		// the same id may already have replaced it and must stay registered.
-		deleted := s.Client.CompareAndDelete(id, v)
-		_ = v.(*Client).Close()
-		if !deleted {
-			return
-		}
-
-		s.recordConnection(id, false)
-		if file.GetDb().IsPubClient(id) {
-			return
-		}
-		if c, err := file.GetDb().GetClient(id); err == nil {
-			select {
-			case s.CloseClient <- c.Id:
-			default:
-				logs.Warn("CloseClient channel is full, failed to send close signal for client %d", c.Id)
+	var retired *Client
+	var snapshot *file.DisconnectedResources
+	file.WithNPCRegistration(func() {
+		if value, ok := s.Client.Load(id); ok && s.Client.CompareAndDelete(id, value) {
+			retired = value.(*Client)
+			s.recordConnection(id, false)
+			if !file.GetDb().IsPubClient(id) {
+				snapshot = file.GetDb().JsonDb.SnapshotDisconnectedResources(id)
 			}
+		}
+	})
+	// Closing transports must not hold the registration critical section.
+	if retired != nil {
+		_ = retired.Close()
+	}
+	if snapshot != nil {
+		select {
+		case s.CloseClient <- snapshot:
+		default:
+			logs.Warn("CloseClient channel is full, failed to send close signal for client %d", id)
 		}
 	}
 }
@@ -115,16 +116,22 @@ func (s *Bridge) recordConnection(id int, online bool) {
 func (s *Bridge) loadOrStoreClient(id int, client *Client) (any, bool) {
 	s.presenceMu.Lock()
 	defer s.presenceMu.Unlock()
-	actual, loaded := s.Client.LoadOrStore(id, client)
-	if !loaded {
-		s.recordConnection(id, true)
-	}
+	var actual any
+	var loaded bool
+	file.WithNPCRegistration(func() {
+		actual, loaded = s.Client.LoadOrStore(id, client)
+		if !loaded {
+			s.recordConnection(id, true)
+		}
+	})
 	return actual, loaded
 }
 
 func (s *Bridge) storeClient(id int, client *Client) {
 	s.presenceMu.Lock()
 	defer s.presenceMu.Unlock()
-	s.Client.Store(id, client)
-	s.recordConnection(id, true)
+	file.WithNPCRegistration(func() {
+		s.Client.Store(id, client)
+		s.recordConnection(id, true)
+	})
 }

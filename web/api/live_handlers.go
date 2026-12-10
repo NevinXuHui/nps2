@@ -25,7 +25,7 @@ func (a *App) LiveStatus(c Context) {
 		c.RespondJSON(http.StatusForbidden, map[string]string{"error": "forbidden"})
 		return
 	}
-	allowed := map[string]bool{"Speed": true, "UploadRate": true, "DownloadRate": true, "Flow.InletFlow": true, "Flow.ExportFlow": true, "TotalFlow": true, "ActualFlow": true, "FlowRemain": true, "NowConn": true, "Client.IsConnect": kind != "client", "IsConnect": kind == "client", "Status": kind != "host", "RunStatus": kind == "tunnel", "IsClose": kind == "host", "ConnectionHistory": kind == "client", "LastOnlineTime": kind == "client"}
+	allowed := map[string]bool{"Speed": true, "UploadRate": true, "DownloadRate": true, "Flow.InletFlow": true, "Flow.ExportFlow": true, "TotalFlow": true, "ActualFlow": true, "FlowRemain": true, "NowConn": true, "Client.IsConnect": kind != "client", "IsConnect": kind == "client", "Status": kind != "host", "RunStatus": kind == "tunnel", "WaitingClient": kind == "tunnel", "Revision": kind != "client", "IsClose": kind == "host", "ConnectionHistory": kind == "client", "LastOnlineTime": kind == "client", "Nodes": kind == "client", "ApplyState": kind != "client", "AppliedRevision": kind != "client", "ApplyError": kind != "client", "Node": true}
 	type item struct {
 		ID     int      `json:"id"`
 		Fields []string `json:"fields"`
@@ -75,7 +75,9 @@ func (a *App) LiveStatus(c Context) {
 		var flow *file.Flow
 		var rates func() (int64, int64)
 		var connections func() int32
-		var enabled, closed bool
+		var enabled, closed, running, waiting bool
+		var node, applyError string
+		var revision, applied int64
 		var history *file.ConnectionHistory
 		switch kind {
 		case "client":
@@ -84,6 +86,7 @@ func (a *App) LiveStatus(c Context) {
 				continue
 			}
 			client = v
+			node = v.Node
 			flow = v.Flow
 			rates = v.CurrentRates
 			connections = v.CurrentConnections
@@ -94,22 +97,50 @@ func (a *App) LiveStatus(c Context) {
 			if err != nil || v == nil {
 				continue
 			}
+			v.RLock()
 			client = v.Client
+			node, revision, applied, applyError = v.Node, v.Revision, v.AppliedRevision, v.ApplyError
+			running, waiting = v.RunStatus, v.WaitingClient
 			flow = v.Flow
 			rates = v.CurrentRates
 			connections = v.CurrentConnections
 			enabled = v.Status
+			v.RUnlock()
 		case "host":
 			v, err := a.Services.Index.GetHost(id)
 			if err != nil || v == nil {
 				continue
 			}
+			v.RLock()
 			client = v.Client
+			node, revision, applied, applyError = v.Node, v.Revision, v.AppliedRevision, v.ApplyError
 			flow = v.Flow
 			rates = v.CurrentRates
 			connections = v.CurrentConnections
 			closed = v.IsClose
+			v.RUnlock()
 		}
+		// Configuration getters return isolated drafts; sample live counters separately.
+		if file.ClusterEnabled() {
+			switch kind {
+			case "client":
+				if live, err := file.GetDb().GetClient(id); err == nil {
+					rates = live.CurrentRates
+					connections = live.CurrentConnections
+				}
+			case "tunnel":
+				if live, err := file.GetDb().GetTask(id); err == nil {
+					rates = live.CurrentRates
+					connections = live.CurrentConnections
+				}
+			case "host":
+				if live, err := file.GetDb().GetHostById(id); err == nil {
+					rates = live.CurrentRates
+					connections = live.CurrentConnections
+				}
+			}
+		}
+
 		if client == nil || (!admin && a.Services.Authz.RequireClient(principal, client.Id) != nil) {
 			continue
 		}
@@ -149,6 +180,20 @@ func (a *App) LiveStatus(c Context) {
 				default: // The outer switch limits the remaining field to FlowRemain.
 					row[f] = values.FlowLimit*1024*1024 - values.Used
 				}
+			case "Node":
+				row[f] = node
+			case "Nodes":
+				row[f] = client.Nodes
+			case "ApplyState":
+				row[f] = resourceApplyState(node, revision, applied, applyError)
+			case "WaitingClient":
+				row[f] = waiting
+			case "Revision":
+				row[f] = revision
+			case "AppliedRevision":
+				row[f] = applied
+			case "ApplyError":
+				row[f] = applyError
 			case "NowConn":
 				row[f] = connections()
 			case "Status":
@@ -156,7 +201,9 @@ func (a *App) LiveStatus(c Context) {
 			case "IsClose":
 				row[f] = closed
 			case "RunStatus":
-				_, running := server.RunList.Load(id)
+				if node == "" || file.ClusterOwns(node) {
+					_, running = server.RunList.Load(id)
+				}
 				row[f] = running
 			case "IsConnect", "Client.IsConnect":
 				row[f] = server.ClientConnected(client.Id)

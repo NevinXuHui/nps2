@@ -12,7 +12,7 @@
     <link href="{{.web_base_url}}/static/css/bootstrap.min.css" rel="stylesheet">
     <link href="{{.web_base_url}}/static/css/bootstrap-select.min.css" rel="stylesheet">
     <link href="{{.web_base_url}}/static/css/bootstrap-table.min.css" rel="stylesheet">
-    <link href="{{.web_base_url}}/static/css/style.css?v={{.version}}" rel="stylesheet">
+    <link href="{{.web_base_url}}/static/css/style.css?v={{.version}}&client_layout=2" rel="stylesheet">
     <!-- Latest compiled and minified JavaScript -->
     <script src="{{.web_base_url}}/static/js/jquery-3.7.1.min.js"></script>
     <script src="{{.web_base_url}}/static/js/popper.min.js"></script>
@@ -24,8 +24,9 @@
     <script src="{{.web_base_url}}/static/js/echarts.min.js"></script>
     <script src="{{.web_base_url}}/static/js/inspinia.js"></script>
     <!-- Latest compiled and minified Locales -->
-    <script src="{{.web_base_url}}/static/js/language.js?v={{.version}}" type="text/javascript"></script>
-    <script src="{{.web_base_url}}/static/js/live-refresh.js?v={{.version}}"></script>
+    <script src="{{.web_base_url}}/static/js/language.js?v={{.version}}&acl_labels=1" type="text/javascript"></script>
+    <script src="{{.web_base_url}}/static/js/city-picker.js?v={{.version}}" defer></script>
+    <script src="{{.web_base_url}}/static/js/live-refresh.js?v={{.version}}&offline_entries_v1=1&client_layout=2"></script>
     {{.head_custom_code}}
 </head>
 
@@ -189,3 +190,90 @@
 </script>
 {{/*<script src="http://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>*/}}
 
+
+{{if .cluster_enabled}}
+<script>
+(function(){
+ var watching={},storageKey='nps-cluster-commands:{{.web_base_url}}';
+ function persist(){try{sessionStorage.setItem(storageKey,JSON.stringify(watching));}catch(ignore){}}
+ function message(text,type){if(typeof showMsg==='function')showMsg($('<div>').text(text).html(),type,10000);}
+ function watch(id){
+  if(watching[id]&&watching[id].active)return;
+  watching[id]={started:watching[id]&&watching[id].started||Date.now(),active:true};persist();
+  function poll(){
+   $.get('{{.web_base_url}}/index/clustercommand',{command_id:id}).done(function(result){
+    if(result.state==='done'||result.state==='failed'){
+     delete watching[id];persist();
+     message('节点命令 #'+id+(result.state==='done'?' 已完成':' 执行失败：'+(result.error||'节点操作失败')),result.state==='done'?'success':'error');
+     return;
+    }
+    retry();
+   }).fail(function(xhr){
+    if(xhr.status===403||xhr.status===404){delete watching[id];persist();return;}
+    retry();
+   });
+  }
+  function retry(){
+   if(Date.now()-watching[id].started<120000)setTimeout(poll,2000);
+   else {delete watching[id];persist();message('节点命令 #'+id+' 仍在等待；可按命令编号查询回执','info');}
+  }
+  setTimeout(poll,1000);
+ }
+ try{var saved=JSON.parse(sessionStorage.getItem(storageKey)||'{}');Object.keys(saved).forEach(function(id){if(/^\d+$/.test(id)&&Date.now()-saved[id].started<120000){watching[id]={started:saved[id].started};watch(id);}});}catch(ignore){}
+
+ $.ajaxPrefilter(function(options){
+  var path=String(options.url||'').split('?')[0];
+  if(!/\/(?:client\/(?:edit|del|changestatus|clear)|index\/(?:edit|edithost|del|delhost|start|stop|clear|starthost|stophost|clearhost)|global\/save)$/.test(path))return;
+  var data=new URLSearchParams(typeof options.data==='string'?options.data:$.param(options.data||{}));
+  if(data.has('expected_revision'))return;
+  var id=Number(data.get('id')),table=$('#table');
+  if(!table.length||!table.data('bootstrap.table'))return;
+  var row=(table.bootstrapTable('getData')||[]).find(function(item){return item.Id===id;});
+  if(row&&Number.isSafeInteger(row.Revision)){
+   data.set('expected_revision',String(row.Revision));options.data=data.toString();
+  }
+ });
+ $(document).ajaxError(function(event,xhr){
+  if(xhr.status===409&&xhr.responseJSON)message(xhr.responseJSON.msg,'error');
+ });
+ $(document).ajaxSuccess(function(event,xhr){
+  var response=xhr.responseJSON;
+  if(!response||(response.state!=='queued'&&response.state!=='partial'))return;
+  var ids=Array.isArray(response.command_ids)?response.command_ids:[response.command_id];
+  ids.forEach(function(id){if(Number.isSafeInteger(id)&&id>0&&!watching[id])watch(id);});
+ });
+})();
+</script>
+{{end}}
+
+{{if .cluster_enabled}}
+<script>
+
+function initClusterStateLive(resource,baseURL){
+ // Tunnel runtime and node application state share one generation-checked sample.
+ if(resource==='tunnel')return;
+ $(document).ajaxSuccess(function(event,xhr,settings){
+  if(!settings||settings.url.indexOf('/live/status')<0||String(settings.data||'').indexOf('cluster_sample=1')>=0)return;
+  if(document.hidden)return;
+  var table=$('#table'),rows=table.bootstrapTable('getData')||[];
+  var fields=resource==='client'?['Nodes']:['ApplyState','AppliedRevision','ApplyError'];
+  var items=rows.slice(0,200).filter(function(row){return row.Id!==0;}).map(function(row){return {id:row.Id,fields:fields};});
+  if(!items.length)return;
+  $.post(baseURL+'/live/status',{resource:resource,items:JSON.stringify(items),cluster_sample:1}).done(function(result){
+   if(document.hidden||!result||!Array.isArray(result.rows))return;
+   result.rows.forEach(function(patch){
+    var index=rows.findIndex(function(row){return row.Id===patch.Id;});if(index<0)return;
+    if(resource==='client'){
+     table.bootstrapTable('updateCell',{index:index,field:'Nodes',value:patch.Nodes||[]});
+    }else{
+     rows[index].ApplyError=patch.ApplyError||'';
+     rows[index].AppliedRevision=patch.AppliedRevision||0;
+     table.bootstrapTable('updateCell',{index:index,field:'ApplyState',value:patch.ApplyState});
+    }
+   });
+  });
+ });
+}
+
+</script>
+{{end}}

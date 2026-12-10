@@ -20,12 +20,13 @@ var errNotRedirected = errors.New("connection was not redirected to the transpar
 // iptables REDIRECT or TPROXY on Linux or pf on macOS and FreeBSD, to its
 // original destination.
 func HandleTrans(c *conn.Conn, s *TunnelModeServer) error {
+	client := s.clientSnapshot()
 	addr, err := originalTarget(c.Conn)
 	if err != nil {
-		logs.Warn("trans: client %d, task %d, remote %v: %v", s.Task.Client.Id, s.Task.Id, c.RemoteAddr(), err)
+		logs.Warn("trans: client %d, task %d, remote %v: %v", client.Id, s.Task.Id, c.RemoteAddr(), err)
 		return err
 	}
-	return s.DealClient(c, s.Task.Client, addr, nil, common.ConnTCP, nil, []*file.Flow{s.Task.Flow, s.Task.Client.Flow}, s.Task.Target.ProxyProtocol, s.Task.Target.LocalProxy, s.Task)
+	return s.DealClient(c, client, addr, nil, common.ConnTCP, nil, []*file.Flow{s.Task.Flow, client.Flow}, s.Task.Target.ProxyProtocol, s.Task.Target.LocalProxy, s.Task)
 }
 
 // originalTarget returns the original destination of a redirected

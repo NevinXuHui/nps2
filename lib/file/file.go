@@ -141,12 +141,7 @@ func (s *JsonDb) LoadHostFromJsonFile() {
 		if post.Target == nil {
 			post.Target = new(Target)
 		}
-		if post.CertType == "" {
-			post.CertType = common.GetCertType(post.CertFile)
-		}
-		if post.CertHash == "" {
-			post.CertHash = crypt.FNV1a64(post.CertType, post.CertFile, post.KeyFile)
-		}
+		normalizeHost(post)
 		post.NowConn = 0
 		post.CompileSourceLists(acl.ScopeUser, hostOwner(post))
 		s.Hosts.Store(post.Id, post)
@@ -192,6 +187,9 @@ func (s *JsonDb) GetClient(id int) (c *Client, err error) {
 var hostLock sync.Mutex
 
 func (s *JsonDb) StoreHostToJsonFile() error {
+	if ClusterEnabled() {
+		return s.ClusterFlush("hosts")
+	}
 	hostLock.Lock()
 	defer hostLock.Unlock()
 	return s.storeObjects(&s.Hosts, s.HostFilePath)
@@ -200,6 +198,9 @@ func (s *JsonDb) StoreHostToJsonFile() error {
 var taskLock sync.Mutex
 
 func (s *JsonDb) StoreTasksToJsonFile() error {
+	if ClusterEnabled() {
+		return s.ClusterFlush("tasks")
+	}
 	taskLock.Lock()
 	defer taskLock.Unlock()
 	return s.storeObjects(&s.Tasks, s.TaskFilePath)
@@ -208,6 +209,9 @@ func (s *JsonDb) StoreTasksToJsonFile() error {
 var clientLock sync.Mutex
 
 func (s *JsonDb) StoreClientsToJsonFile() error {
+	if ClusterEnabled() {
+		return s.ClusterFlush("clients")
+	}
 	clientLock.Lock()
 	defer clientLock.Unlock()
 	return s.storeObjects(&s.Clients, s.ClientFilePath)
@@ -216,20 +220,32 @@ func (s *JsonDb) StoreClientsToJsonFile() error {
 var globalLock sync.Mutex
 
 func (s *JsonDb) StoreGlobalToJsonFile() error {
+	if ClusterEnabled() {
+		return s.ClusterFlush("global")
+	}
 	globalLock.Lock()
 	defer globalLock.Unlock()
 	return s.storeGlobal()
 }
 
 func (s *JsonDb) GetClientId() int32 {
+	if ClusterEnabled() {
+		return ClusterAllocateID("clients")
+	}
 	return atomic.AddInt32(&s.ClientIncreaseId, 1)
 }
 
 func (s *JsonDb) GetTaskId() int32 {
+	if ClusterEnabled() {
+		return ClusterAllocateID("tasks")
+	}
 	return atomic.AddInt32(&s.TaskIncreaseId, 1)
 }
 
 func (s *JsonDb) GetHostId() int32 {
+	if ClusterEnabled() {
+		return ClusterAllocateID("hosts")
+	}
 	return atomic.AddInt32(&s.HostIncreaseId, 1)
 }
 
@@ -392,6 +408,9 @@ func writeSyncMap(w *bufio.Writer, m *sync.Map) error {
 			if v.NoStore {
 				return true
 			}
+			snapshot := v.Clone()
+			snapshot.WaitingClient = false
+			value = snapshot
 		case *Host:
 			if v.NoStore {
 				return true

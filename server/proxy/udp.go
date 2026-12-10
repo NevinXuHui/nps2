@@ -91,16 +91,17 @@ func (s *UdpModeServer) Start() error {
 			continue
 		}
 
+		client := s.Task.ClientSnapshot()
 		// source access lists
-		if s.Bridge.IsServer() && datagramDenied(addr, s.Task.Client, &s.Task.SourceLists) {
+		if s.Bridge.IsServer() && datagramDenied(addr, client, &s.Task.SourceLists) {
 			continue
 		}
 
-		//logs.Trace("New udp packet from client %d: %v", s.Task.Client.Id, addr)
+		//logs.Trace("New udp packet from client %d: %v", client.Id, addr)
 		key := addr.String()
 		v, loaded := s.entries.Load(key)
 		if !loaded {
-			logs.Trace("New udp packet from client %d: %v", s.Task.Client.Id, addr)
+			logs.Trace("New udp packet from client %d: %v", client.Id, addr)
 			ctx, cancel := context.WithCancel(context.Background())
 			ent := &entry{
 				ch:     make(chan packet, 1024),
@@ -108,7 +109,7 @@ func (s *UdpModeServer) Start() error {
 				cancel: cancel,
 			}
 			s.entries.Store(key, ent)
-			go s.clientWorker(addr, ent)
+			go s.clientWorker(addr, ent, client)
 			v = ent
 		}
 		ent := v.(*entry)
@@ -127,11 +128,11 @@ func (s *UdpModeServer) Start() error {
 	return nil
 }
 
-func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
+func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry, client *file.Client) {
 	key := addr.String()
 	var audit *accesslog.Session
 	if s.Bridge.IsServer() && accesslog.Default() != nil {
-		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "udp", ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Source: key, Listener: s.listener.LocalAddr().String(), Target: s.Task.Target.TargetStr})
+		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "udp", ClientID: client.Id, TunnelID: s.Task.Id, Source: key, Listener: s.listener.LocalAddr().String(), Target: s.Task.Target.TargetStr})
 	}
 	defer audit.Finish(nil)
 	var backReader sync.WaitGroup
@@ -153,29 +154,29 @@ func (s *UdpModeServer) clientWorker(addr *net.UDPAddr, ent *entry) {
 	}()
 
 	if s.Bridge.IsServer() {
-		release, err := s.AcquireForwarding(s.Task.Client, s.Task.ControlGroup())
+		release, err := s.AcquireForwarding(client, s.Task.ControlGroupForClient(client))
 		if err != nil {
 			audit.SetError(err)
-			logs.Warn("client Id %d, task Id %d flow/conn limit: %v", s.Task.Client.Id, s.Task.Id, err)
+			logs.Warn("client Id %d, task Id %d flow/conn limit: %v", client.Id, s.Task.Id, err)
 			return
 		}
 		defer release()
 		if err := conn.CheckFlowLimits(s.Task.Flow, "Task"); err != nil {
 			audit.SetError(err)
-			logs.Warn("client Id %d, task Id %d flow/conn limit: %v", s.Task.Client.Id, s.Task.Id, err)
+			logs.Warn("client Id %d, task Id %d flow/conn limit: %v", client.Id, s.Task.Id, err)
 			return
 		}
 	}
-	isLocal := s.AllowLocalProxy && s.Task.Target.LocalProxy || s.Task.Client.Id < 0
-	link := conn.NewLink(common.ConnUDP, s.Task.Target.TargetStr, s.Task.Client.Cnf.Crypt, s.Task.Client.Cnf.Compress, key, isLocal)
-	clientConn, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, s.Task)
+	isLocal := s.AllowLocalProxy && s.Task.Target.LocalProxy || client.Id < 0
+	link := conn.NewLink(common.ConnUDP, s.Task.Target.TargetStr, client.Cnf.Crypt, client.Cnf.Compress, key, isLocal)
+	clientConn, err := s.Bridge.SendLinkInfo(client.Id, link, s.Task)
 	if err != nil {
 		audit.SetError(err)
 		logs.Trace("SendLinkInfo error: %v", err)
 		return
 	}
-	target := conn.GetConn(clientConn, s.Task.Client.Cnf.Crypt, s.Task.Client.Cnf.Compress, s.Task.Client.Rate, true, isLocal, s.Task.RateLimiter())
-	flowConn := conn.NewFlowConn(target, s.Task.Flow, s.Task.Client.Flow)
+	target := conn.GetConn(clientConn, client.Cnf.Crypt, client.Cnf.Compress, client.Rate, true, isLocal, s.Task.RateLimiter())
+	flowConn := conn.NewFlowConn(target, s.Task.Flow, client.Flow)
 	if isLocal && s.Bridge.IsServer() {
 		ent.conn = flowConn
 	} else {

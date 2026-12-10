@@ -463,27 +463,28 @@ func (s *Bridge) openP2PSession(svc *p2pService, c *conn.Conn, id int, uuid, tun
 		refuseP2P(c, id, code, msg)
 		return false
 	}
-	inviteID, token, inv, drop, err := svc.invite(t.Client.Id)
+	client := t.ClientSnapshot()
+	inviteID, token, inv, drop, err := svc.invite(client.Id)
 	if err != nil {
 		refuseP2P(c, id, p2pproto.CodeBusy, err.Error())
 		return false
 	}
 	defer drop()
 	if err := node.sendSignal(common.P2PPunchStart, p2pproto.Invite{SessionID: inviteID, Token: token}, p2pHandshakeTimeout); err != nil {
-		refuseP2P(c, id, p2pproto.CodeOffline, fmt.Sprintf("client %d unreachable: %v", t.Client.Id, err))
+		refuseP2P(c, id, p2pproto.CodeOffline, fmt.Sprintf("client %d unreachable: %v", client.Id, err))
 		return false
 	}
 	opts := coord.SessionOptions{
 		// The visitor's key is its node, so that devices sharing a vkey do
 		// not share the coordinator's per-key limits.
-		ClientKeys:     [2]string{"client:" + strconv.Itoa(id) + "/" + uuid, "client:" + strconv.Itoa(t.Client.Id)},
+		ClientKeys:     [2]string{"client:" + strconv.Itoa(id) + "/" + uuid, "client:" + strconv.Itoa(client.Id)},
 		InitiatorProbe: svc.spec(c, req.ServerIP, p2pDirect(tunnelType)),
 		// Replaced when the provider joins (AttachOptions.Probe).
 		ResponderProbe: svc.specAt(),
 		Labels: map[string]string{
 			"task":     strconv.Itoa(t.Id),
 			"visitor":  strconv.Itoa(id),
-			"provider": strconv.Itoa(t.Client.Id),
+			"provider": strconv.Itoa(client.Id),
 		},
 	}
 	if req.Background {
@@ -494,7 +495,7 @@ func (s *Bridge) openP2PSession(svc *p2pService, c *conn.Conn, id int, uuid, tun
 		refuseP2P(c, id, p2pproto.CodeBusy, "cannot open a session now: "+err.Error())
 		return false
 	}
-	logs.Debug("P2P session %s of task %d: client %d with client %d, probing %v", cs.ID(), t.Id, id, t.Client.Id, opts.InitiatorProbe.Observers)
+	logs.Debug("P2P session %s of task %d: client %d with client %d, probing %v", cs.ID(), t.Id, id, client.Id, opts.InitiatorProbe.Observers)
 	attached := make(chan struct{})
 	go func() {
 		defer close(attached)
@@ -508,15 +509,15 @@ func (s *Bridge) openP2PSession(svc *p2pService, c *conn.Conn, id int, uuid, tun
 		// The abort reaches an attached visitor as the session's answer; it
 		// is a no-op when the session has ended already.
 		<-attached
-		cs.Abort(protocol.ReasonPeerOffline, fmt.Sprintf("client %d did not answer the invitation", t.Client.Id))
+		cs.Abort(protocol.ReasonPeerOffline, fmt.Sprintf("client %d did not answer the invitation", client.Id))
 	case joined.decline != "":
 		// A provider without P2P offers no direct transport: the visitor
 		// backs off as from a configuration problem.
 		<-attached
-		cs.Abort(protocol.ReasonTransportMismatch, fmt.Sprintf("client %d declined: %s", t.Client.Id, joined.decline))
+		cs.Abort(protocol.ReasonTransportMismatch, fmt.Sprintf("client %d declined: %s", client.Id, joined.decline))
 	default:
 		probe := svc.spec(joined.c, joined.serverIP, joined.trusted)
-		logs.Debug("P2P session %s: client %d joined, probing %v", cs.ID(), t.Client.Id, probe.Observers)
+		logs.Debug("P2P session %s: client %d joined, probing %v", cs.ID(), client.Id, probe.Observers)
 		replyAndAttach(joined.c, cs, protocol.RoleResponder, svc.tlsCfg, probe)
 	}
 	return true
@@ -580,20 +581,23 @@ func (s *Bridge) resolveP2PTarget(passwordMd5 string) (t *file.Tunnel, node *Nod
 		return nil, nil, p2pproto.CodeRefused, fmt.Sprintf("task %d is a %s task, not a p2p task", t.Id, t.Mode)
 	case !t.Status:
 		return nil, nil, p2pproto.CodeRefused, fmt.Sprintf("task %d is disabled", t.Id)
-	case t.Client == nil:
+	}
+	client := t.ClientSnapshot()
+	switch {
+	case client == nil:
 		return nil, nil, p2pproto.CodeRefused, fmt.Sprintf("task %d has no client", t.Id)
 	}
-	v, ok := s.Client.Load(t.Client.Id)
+	v, ok := s.Client.Load(client.Id)
 	if !ok {
-		return nil, nil, p2pproto.CodeOffline, fmt.Sprintf("client %d is offline", t.Client.Id)
+		return nil, nil, p2pproto.CodeOffline, fmt.Sprintf("client %d is offline", client.Id)
 	}
 	node = v.(*Client).GetNode()
 	if node == nil || node.GetSignal() == nil {
-		return nil, nil, p2pproto.CodeOffline, fmt.Sprintf("client %d is offline", t.Client.Id)
+		return nil, nil, p2pproto.CodeOffline, fmt.Sprintf("client %d is offline", client.Id)
 	}
 	if ver, vs := node.versions(); !version.SupportsP2P(ver, vs) {
 		return nil, nil, p2pproto.CodeUnsupported, fmt.Sprintf("npc %s of client %d does not speak the P2P protocol of this server, upgrade it to %s or newer",
-			vs, t.Client.Id, version.P2PMinVersion)
+			vs, client.Id, version.P2PMinVersion)
 	}
 	return t, node, "", ""
 }

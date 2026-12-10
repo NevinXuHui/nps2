@@ -227,16 +227,17 @@ func checkHTTPAndRedirect(c net.Conn, rb []byte) {
 }
 
 func (s *HttpsServer) handleHttpsProxy(host *file.Host, c net.Conn, rb []byte, sni string) {
-	audit := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "tls_passthrough", ClientID: host.Client.Id, HostID: host.Id, Domain: sni, Source: c.RemoteAddr().String(), Listener: c.LocalAddr().String()})
+	client := host.ClientSnapshot()
+	audit := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "tls_passthrough", ClientID: client.Id, HostID: host.Id, Domain: sni, Source: c.RemoteAddr().String(), Listener: c.LocalAddr().String()})
 	defer audit.Finish(nil)
 	if audit != nil {
 		c = &accesslog.CountConn{Conn: c, Session: audit}
 	}
 
-	release, err := s.AcquireForwarding(host.Client, host.ControlGroup())
+	release, err := s.AcquireForwarding(client, host.ControlGroupForClient(client))
 	if err != nil {
 		audit.SetError(err)
-		logs.Debug("Client id %d, host id %d, error %v during https connection", host.Client.Id, host.Id, err)
+		logs.Debug("Client id %d, host id %d, error %v during https connection", client.Id, host.Id, err)
 		_ = c.Close()
 		return
 	}
@@ -249,24 +250,26 @@ func (s *HttpsServer) handleHttpsProxy(host *file.Host, c net.Conn, rb []byte, s
 		_ = c.Close()
 		return
 	}
-	logs.Info("New HTTPS connection, clientId %d, host %s, remote address %v", host.Client.Id, sni, c.RemoteAddr())
+	logs.Info("New HTTPS connection, clientId %d, host %s, remote address %v", client.Id, sni, c.RemoteAddr())
 	task := file.NewTunnelByHost(host, s.HttpsPort)
+	task.Client = client
 	// DealClient owns the connection and closes it.
 	//noinspection GoResourceLeak
-	audit.SetError(s.DealClient(conn.NewConn(c), host.Client, targetAddr, rb, common.ConnTCP, nil, []*file.Flow{host.Flow, host.Client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task))
+	audit.SetError(s.DealClient(conn.NewConn(c), client, targetAddr, rb, common.ConnTCP, nil, []*file.Flow{host.Flow, client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task))
 }
 
 func (s *HttpsServer) handleTlsProxy(host *file.Host, tlsConn net.Conn, sni string) {
-	audit := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "tls_offload", ClientID: host.Client.Id, HostID: host.Id, Domain: sni, Source: tlsConn.RemoteAddr().String(), Listener: tlsConn.LocalAddr().String()})
+	client := host.ClientSnapshot()
+	audit := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "tls_offload", ClientID: client.Id, HostID: host.Id, Domain: sni, Source: tlsConn.RemoteAddr().String(), Listener: tlsConn.LocalAddr().String()})
 	defer audit.Finish(nil)
 	if audit != nil {
 		tlsConn = &accesslog.CountConn{Conn: tlsConn, Session: audit}
 	}
 
-	release, err := s.AcquireForwarding(host.Client, host.ControlGroup())
+	release, err := s.AcquireForwarding(client, host.ControlGroupForClient(client))
 	if err != nil {
 		audit.SetError(err)
-		logs.Debug("Client id %d, host id %d, TLS-only check failed: %v", host.Client.Id, host.Id, err)
+		logs.Debug("Client id %d, host id %d, TLS-only check failed: %v", client.Id, host.Id, err)
 		_ = tlsConn.Close()
 		return
 	}
@@ -279,11 +282,12 @@ func (s *HttpsServer) handleTlsProxy(host *file.Host, tlsConn net.Conn, sni stri
 		_ = tlsConn.Close()
 		return
 	}
-	logs.Info("New TLS offload connection, clientId %d, host %s, remote %v -> %s", host.Client.Id, sni, tlsConn.RemoteAddr(), targetAddr)
+	logs.Info("New TLS offload connection, clientId %d, host %s, remote %v -> %s", client.Id, sni, tlsConn.RemoteAddr(), targetAddr)
 	task := file.NewTunnelByHost(host, s.HttpsPort)
+	task.Client = client
 	// DealClient owns the connection and closes it.
 	//noinspection GoResourceLeak
-	audit.SetError(s.DealClient(conn.NewConn(tlsConn), host.Client, targetAddr, nil, common.ConnTCP, nil, []*file.Flow{host.Flow, host.Client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task))
+	audit.SetError(s.DealClient(conn.NewConn(tlsConn), client, targetAddr, nil, common.ConnTCP, nil, []*file.Flow{host.Flow, client.Flow}, host.Target.ProxyProtocol, host.Target.LocalProxy, task))
 }
 
 func (s *HttpsServer) Close() error {

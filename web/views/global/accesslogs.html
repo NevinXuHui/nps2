@@ -2,14 +2,16 @@
   <div class="ibox">
     <div class="ibox-title"><h5>访问记录</h5></div>
     <div class="ibox-content">
-      <p>查询每次连接及 HTTP 请求。流入指访问者发送的数据，流出指返回访问者的数据；HTTP 流量为正文大小。加密直通仅显示连接信息。来源国家/地区由本地 GeoIP 数据判断，仅供参考。</p>
+      <p>查询每次连接及 HTTP 请求。流入指访问者发送的数据，流出指返回访问者的数据；HTTP 流量为正文大小。加密直通仅显示连接信息。来源归属地由离线 IP 库判断，城市缺失时显示省份或国家，仅供参考。转发失败可能没有流量；耗时不足 1 毫秒显示为 &lt;1。</p>
+      <p><label>显示 <select id="access-view" class="form-control" style="display:inline-block;width:auto"><option value="details">连接明细</option><option value="failures">失败统计</option></select></label> <span class="text-muted">失败统计按来源、客户端、隧道、域名、类型和原因分组，仅统计当前保留记录，非全部历史记录。</span></p>
       <form id="access-filters" class="form-inline" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">
+        <label>客户端备注 <input class="form-control" name="client_remark" placeholder="输入部分备注（模糊匹配）"></label>
         <label>客户端 ID <input class="form-control" name="client_id" type="number" style="width:100px"></label>
         <label>隧道 ID <input class="form-control" name="tunnel_id" type="number" min="1" style="width:100px"></label>
         <label>域名记录 ID <input class="form-control" name="host_id" type="number" min="1" style="width:100px"></label>
         <label>来源 IP <input class="form-control" name="source_ip" placeholder="IPv4 / IPv6"></label>
         <label>类型 <select class="form-control" name="kind"><option value="">全部</option><option value="connection">连接</option><option value="http">HTTP 请求</option></select></label>
-        <label>状态 <select class="form-control" name="state"><option value="">全部</option><option value="active">进行中</option><option value="closed">已结束</option><option value="error">异常</option><option value="interrupted">重启中断</option></select></label>
+        <label>状态 <select class="form-control" name="state"><option value="">全部</option><option value="active">进行中</option><option value="closed">已结束</option><option value="error">异常 / 已拒绝</option><option value="interrupted">重启中断</option></select></label>
         <label>HTTP 状态码 <input class="form-control" name="status_code" type="number" min="100" max="599" style="width:100px"></label>
         <label>开始 <input class="form-control" name="from" type="datetime-local"></label>
         <label>结束 <input class="form-control" name="until" type="datetime-local"></label>
@@ -22,42 +24,96 @@
 </div>
 <script>
 (function () {
-  var table = $('#access-table');
+  var table = $('#access-table'), view = 'details', request = null, generation = 0;
+  var reasons = {client_offline:'客户端离线',source_denied:'来源被拒绝',access_denied:'访问策略拒绝',destination_denied:'目标策略拒绝',connection_limit:'连接数超限',target_refused:'目标拒绝连接',timeout:'连接超时',connection_reset:'连接被重置',other:'其他异常'};
   function esc(v) { return $('<div>').text(v == null ? '' : String(v)).html(); }
-  function date(v) { return v ? esc(new Date(v).toLocaleString()) : '—'; }
-  function bytes(v) { return esc(Number(v || 0).toLocaleString()) + ' B'; }
+  function date(v) {
+    var value = v ? new Date(v) : null;
+    return value && !isNaN(value.getTime()) ? esc(value.toLocaleString()) : '—';
+  }
+  function number(v) { var n = Number(v || 0); return esc((isFinite(n) && n >= 0 ? n : 0).toLocaleString()); }
+  function bytes(v) {
+    var n = Number(v || 0);
+    return esc(changeunit(isFinite(n) && n >= 0 ? n : 0));
+  }
+  function state(v, r) {
+    var labels = {active:'进行中',closed:'已结束',error:'异常',interrupted:'重启中断'};
+    if (v === 'error' && ['client_offline','source_denied','access_denied','destination_denied','connection_limit'].indexOf(r.failure_reason) >= 0) return '已拒绝';
+    return esc(labels[v] || v || '—');
+  }
+  function failure(v, r) { return esc(reasons[r.failure_reason] || r.failure_reason || r.error || '—'); }
+  function duration(v, r) {
+    var n = Number(v || 0);
+    return n > 0 && isFinite(n) ? (n / 1000).toFixed(3) : (r.ended_at ? '&lt;0.001' : '0.000');
+  }
+  function client(v, r) { return r.client_remark ? esc(r.client_remark) + ' (' + esc(v) + ')' : esc(v); }
+  function location(v, r) {
+    var parts = [v, r.source_region, r.source_city].filter(function (x, i, all) { return x && all.indexOf(x) === i; });
+    return esc(parts.join(' · ') || '未知');
+  }
+  // Format raw values once; Bootstrap Table otherwise escapes formatter input first.
+  function formatted(field, title, formatter) { return {field:field,title:title,escape:false,formatter:formatter}; }
+  function kind(v) { return esc(({connection:'连接',http:'HTTP 请求'})[v] || v || '—'); }
+  function visitor(v) { return esc(v || '未知'); }
+  var details = [
+    formatted('started_at','开始时间',date), formatted('kind','类型',kind), formatted('client_id','客户端',client),
+    {field:'tunnel_id',title:'隧道'}, {field:'host_id',title:'域名 ID'}, {field:'source',title:'来源'},
+    formatted('source_country','归属地',location), {field:'target',title:'目标'},
+    formatted('visitor_os','访问者系统',visitor), formatted('visitor_browser','浏览器/客户端',visitor),
+    formatted('state','状态',state), formatted('failure_reason','失败原因',failure), formatted('duration_ms','时长（s）',duration),
+    formatted('bytes_in','流入',bytes), formatted('bytes_out','流出',bytes),
+    {field:'method',title:'HTTP 方法'}, {field:'domain',title:'域名'}, {field:'path',title:'路径'}, {field:'status_code',title:'HTTP 状态码'}
+  ];
+  var failures = [
+    {field:'source_ip',title:'来源 IP'}, formatted('client_id','客户端',client),
+    {field:'tunnel_id',title:'隧道'}, {field:'host_id',title:'域名 ID'}, formatted('kind','类型',kind),
+    formatted('failure_reason','失败原因',failure), formatted('count','失败次数',number),
+    formatted('first_at','首次失败',date), formatted('last_at','最近失败',date), formatted('source_country','归属地',location)
+  ];
   table.bootstrapTable({
     url: '{{.web_base_url}}/api/v1/global/accesslogs', method: 'get',
     pagination: true, sidePagination: 'server', pageSize: 50, pageList: [20,50,100,200],
     search: true, showRefresh: true, escape: true, detailView: true,
-    queryParams: function (p) {
-      $('#access-filters').serializeArray().forEach(function (v) {
-        if (v.value) { p[v.name] = (v.name === 'from' || v.name === 'until') ? new Date(v.value).toISOString() : v.value; }
+    ajax: function (options) {
+      var serial = ++generation, requestedView = view;
+      if (request && request.abort) request.abort();
+      request = $.ajax({url:'{{.web_base_url}}/api/v1/global/accesslogs',type:'GET',dataType:'json',data:options.data,
+        success:function (r) { if (serial === generation && requestedView === view) options.success(r); },
+        error:function (xhr, status) { if (serial === generation && requestedView === view && status !== 'abort') options.error(xhr, status); }
       });
-      return p;
+      return request;
+    },
+    queryParams: function (p) {
+      var query = {limit:p.limit,offset:p.offset,search:p.search,sort:p.sort,order:p.order};
+      if (view === 'failures') query.view = view;
+      $('#access-filters').serializeArray().forEach(function (v) {
+        if (v.value) { query[v.name] = (v.name === 'from' || v.name === 'until') ? new Date(v.value).toISOString() : v.value; }
+      });
+      return query;
     },
     responseHandler: function (r) {
-      $('#access-status').text(r.enabled ? ('共 ' + r.total + ' 条匹配记录；点击行首展开详细数据。') : '访问记录未开启。');
+      var text = '访问记录未开启。';
+      if (r.enabled) text = view === 'failures'
+        ? ('共 ' + number(r.total) + ' 组来源失败，匹配失败记录 ' + number(r.record_total) + ' 条；统计范围：当前保留记录，非全部历史记录。')
+        : ('共 ' + number(r.total) + ' 条匹配记录；点击行首展开详细数据。');
+      $('#access-status').text(text);
       return r;
     },
     onLoadError: function () { $('#access-status').text('加载失败，请检查登录状态、时间范围或存储服务。'); },
     detailFormatter: function (_, r) {
-      var labels = {id:'记录 ID',parent_id:'关联连接 ID',listener:'监听地址',target:'目标地址',protocol:'协议',ended_at:'结束时间',error:'异常原因'};
-      return Object.keys(labels).map(function (k) { return '<p><strong>' + labels[k] + '：</strong> ' + esc(r[k] || '—') + '</p>'; }).join('');
+      var labels = {id:'记录 ID',parent_id:'关联连接 ID',listener:'监听地址',target:'目标地址',protocol:'协议',ended_at:'结束时间',failure_reason:'失败分类',error:'原始失败原因'};
+      return Object.keys(labels).map(function (k) { return '<p><strong>' + labels[k] + '：</strong> ' + (k === 'failure_reason' ? failure(r[k],r) : esc(r[k] || '—')) + '</p>'; }).join('');
     },
-    columns: [
-      {field:'started_at',title:'开始时间',formatter:date},
-      {field:'kind',title:'类型'}, {field:'client_id',title:'客户端'},
-      {field:'tunnel_id',title:'隧道'}, {field:'host_id',title:'域名 ID'},
-      {field:'source',title:'来源'},
-      {field:'source_country',title:'国家/地区',formatter:function (v, r) { return esc(v || '未知') + (r.source_country_code ? ' (' + esc(r.source_country_code) + ')' : ''); }},
-      {field:'target',title:'目标'},
-      {field:'state',title:'状态'}, {field:'duration_ms',title:'时长（ms）'},
-      {field:'bytes_in',title:'流入',formatter:bytes}, {field:'bytes_out',title:'流出',formatter:bytes},
-      {field:'method',title:'HTTP 方法'}, {field:'domain',title:'域名'},
-      {field:'path',title:'路径'}, {field:'status_code',title:'HTTP 状态码'}
-    ]
+    columns: details
   });
   $('#access-filters').on('submit',function (e) { e.preventDefault(); table.bootstrapTable('refresh',{pageNumber:1}); });
+  $('#access-view').on('change',function () {
+    view = $(this).val() === 'failures' ? 'failures' : 'details';
+    // Invalidate old callbacks before rebuilding columns and requesting the new view.
+    generation++;
+    $('#access-status').text(view === 'failures' ? '正在加载失败统计…' : '正在加载连接明细…');
+    if (request && request.abort) request.abort();
+    table.bootstrapTable('refreshOptions',{columns:view === 'failures' ? failures : details,detailView:view === 'details',pageNumber:1,data:[],totalRows:0});
+  });
 })();
 </script>

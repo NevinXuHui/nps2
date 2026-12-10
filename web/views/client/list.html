@@ -1,4 +1,4 @@
-<div class="wrapper wrapper-content animated fadeInRight">
+<div class="wrapper wrapper-content animated fadeInRight client-page">
     <div class="row">
         <div class="col-lg-12">
             <div class="ibox float-e-margins">
@@ -7,7 +7,7 @@
                     {{if eq true .isAdmin}}
                     <div id="global_traffic" class="text-muted small" style="display: none; line-height: 1.15;" role="group" aria-labelledby="global_traffic_label">
                         <span id="global_traffic_label" class="sr-only" langtag="word-globaltraffic"></span>
-                        <div class="d-flex flex-nowrap align-items-center" style="gap: 20px; font-variant-numeric: tabular-nums;">
+                        <div class="client-traffic-summary">
                             <i class="fa fa-server" aria-hidden="true"></i>
                             <div class="text-nowrap" style="display: grid; grid-template-columns: max-content max-content; column-gap: 8px;">
                                 <span langtag="word-forwardin"></span><strong class="text-right" id="global_traffic_in"></strong>
@@ -60,6 +60,32 @@
                 </div>
                 {{end}}
                 <div class="ibox-content">
+                    <h5 class="client-filter-title">筛选客户端</h5>
+                    <form id="client-filters" class="client-filter-grid">
+                        <label for="client-keyword">关键词
+                            <input id="client-keyword" class="form-control" type="search" placeholder="客户端备注 / 关键词">
+                        </label>
+                        <label for="client-id">客户端 ID
+                            <input id="client-id" class="form-control" type="number" step="1" placeholder="全部">
+                        </label>
+                        <label for="client-address">IP 地址
+                            <input id="client-address" class="form-control" placeholder="公网 IP / 本地 IP">
+                        </label>
+                        <label for="client-connection">连接状态
+                        <select id="client-connection" class="form-control" aria-label="连接状态">
+                            <option value="">全部连接</option><option value="online">在线</option><option value="offline">离线</option>
+                        </select>
+                        </label>
+                        <label for="client-status">启用状态
+                        <select id="client-status" class="form-control" aria-label="启用状态">
+                            <option value="">全部状态</option><option value="enabled">启用</option><option value="disabled">停用</option>
+                        </select>
+                        </label>
+                        <div class="client-filter-actions">
+                            <button id="client-filter-apply" type="submit" class="btn btn-primary"><i class="fa fa-search" aria-hidden="true"></i> 筛选</button>
+                            <button id="client-filter-reset" type="button" class="btn btn-default" title="重置筛选" aria-label="重置筛选"><i class="fa fa-undo" aria-hidden="true"></i></button>
+                        </div>
+                    </form>
                     <table id="table"></table>
                 </div>
             </div>
@@ -83,6 +109,17 @@
 </div>
 
 <script>
+    $('#client-filters').on('submit', function (event) {
+        event.preventDefault();
+        $('#table').bootstrapTable('refresh', {pageNumber: 1});
+    });
+    $('#client-connection, #client-status').on('change', function () {
+        $('#table').bootstrapTable('refresh', {pageNumber: 1});
+    });
+    $('#client-filter-reset').on('click', function () {
+        $('#client-filters')[0].reset();
+        $('#table').bootstrapTable('refresh', {pageNumber: 1});
+    });
     /*bootstrap table*/
     $('#table').bootstrapTable({
         toolbar: "#toolbar",
@@ -93,7 +130,15 @@
         url: "{{.web_base_url}}/client/list", // 服务器数据的加载地址
         contentType: "application/x-www-form-urlencoded",
         striped: true, // 设置为true会有隔行变色效果
-        search: true,
+        search: false,
+        queryParams: function (params) {
+            params.search = $('#client-keyword').val().trim();
+            params.filter_client_id = $('#client-id').val();
+            params.address = $('#client-address').val().trim();
+            params.connection = $('#client-connection').val();
+            params.status = $('#client-status').val();
+            return params;
+        },
         showHeader: true,
         showColumns: true,
         showRefresh: true,
@@ -146,11 +191,11 @@
                 + row.MaxTunnelNum
                 {{end}}
                 + '&emsp;<br/><br/>'
-            var status = '<b langtag="word-createtime"></b>: ' + row.CreateTime + '&emsp;'
-                + '<b langtag="word-lastonlinetime"></b>: ' + npsLiveValue('LastOnlineTime', row.LastOnlineTime) + '&emsp;'
-                + '<b langtag="word-address"></b>: <span onclick="oCopy(this)">' + row.Addr + '</span>&emsp;'
-                + '<b langtag="word-localaddress"></b>: <span onclick="oCopy(this)">' + row.LocalAddr + '</span>&emsp;<br/><br/>'
-            status += '<div data-live-field="ConnectionHistory">' + npsHistoryHTML(row.ConnectionHistory) + '</div><br/>'
+            var status = '<dl class="client-status-grid"><div><dt langtag="word-createtime"></dt><dd>' + escapeHtml(row.CreateTime || '—') + '</dd></div>'
+                + '<div><dt langtag="word-lastonlinetime"></dt><dd>' + npsLiveValue('LastOnlineTime', escapeHtml(row.LastOnlineTime || '—')) + '</dd></div>'
+                + '<div><dt langtag="word-address"></dt><dd><span onclick="oCopy(this)">' + escapeHtml(row.Addr || '—') + '</span></dd></div>'
+                + '<div><dt langtag="word-localaddress"></dt><dd><span onclick="oCopy(this)">' + escapeHtml(row.LocalAddr || '—') + '</span></dd></div></dl>'
+            var history = '<div class="client-history-section" data-live-field="ConnectionHistory">' + npsHistoryHTML(row.ConnectionHistory) + '</div>'
             var account = ''
             if (row.WebUserName || row.WebPassword) {
                 account += '<b langtag="word-webusername"></b>: ' + row.WebUserName + '&emsp;'
@@ -187,7 +232,7 @@
                 + '<b langtag="word-commandclient-wss"></b>: ' + '<code onclick="oCopy(this)">' + "./npc{{.win}} -server=\"{{.wss_ip}}:{{.wss_p}}{{.ws_path}}\" -vkey=\"" + row.VerifyKey + "\" -type=\"wss\"</code>&emsp;<br/><br/>"
                 {{end}}
             return '<div class="resource-details">'
-                + resourceDetailSection('section-status', status)
+                + '<div class="client-status-history">' + resourceDetailSection('section-status', status) + history + '</div>'
                 + resourceDetailSection('section-commands', commands)
                 + resourceDetailSection('section-quotas', quotas)
                 + resourceDetailSection('section-transport', transport)
@@ -197,6 +242,25 @@
         },
         //表格的列
         columns: [
+ {{if .cluster_enabled}}
+ {field:'Node',title:'所属节点',formatter:function(value){return $('<span>').text(value||'').prop('outerHTML');}},
+
+ {field:'Nodes',title:'节点在线状态',formatter:function(nodes,row){
+  return (nodes||[]).map(function(n){
+   var text=n.Node+': '+(n.Online?'在线':'离线')+' · '+(n.Addr||'')+' · ↑'+(n.InletFlow||0)+' ↓'+(n.ExportFlow||0);
+   var status=$('<div>').text(text);
+   {{if .isAdmin}}
+   if(n.Online&&row.Id>0){
+    status.append(' ').append($('<button type="button" class="btn btn-xs btn-outline-warning">').text('断开').attr('onclick','clusterClientOperation('+row.Id+','+JSON.stringify(n.Node)+',false)'));
+    status.append(' ').append($('<button type="button" class="btn btn-xs btn-outline-primary">').text('更新').attr('onclick','clusterClientOperation('+row.Id+','+JSON.stringify(n.Node)+',true)'));
+   }
+   {{end}}
+   return status.prop('outerHTML');
+  }).join('')||'暂无节点样本';
+ }},
+
+ {{end}}
+
             {{if eq true .isAdmin}}
             {field: '_selected', checkbox: true, switchable: false, clickToSelect: false,
                 formatter: function (value, row) { return {disabled: row.Id <= 0}; }},
@@ -589,3 +653,15 @@
         $('#global_traffic').show();
     }
 </script>
+
+{{if .cluster_enabled}}
+<script>
+function clusterClientOperation(id,node,update){
+ $.post('{{.web_base_url}}/client/'+(update?'update':'disconnect'),{id:id,node:node}).done(function(data){
+  if(data.status!==1){showMsg(data.msg||'节点操作失败',10000);}
+ });
+}
+</script>
+{{end}}
+
+ {{if .cluster_enabled}}<script>$(function(){initClusterStateLive('client','{{.web_base_url}}');});</script>{{end}}

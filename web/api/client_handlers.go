@@ -2,6 +2,8 @@ package api
 
 import (
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/file"
@@ -10,14 +12,32 @@ import (
 )
 
 func (a *App) ListClients(c Context) {
+	connection, status := requestString(c, "connection"), requestString(c, "status")
+	clientID := 0
+	if value := strings.TrimSpace(requestString(c, "filter_client_id")); value != "" {
+		var err error
+		clientID, err = strconv.Atoi(value)
+		if err != nil || clientID == 0 || clientID < -1 {
+			c.RespondJSON(400, map[string]string{"error": "invalid client ID"})
+			return
+		}
+	}
+	if connection != "" && connection != "online" && connection != "offline" || status != "" && status != "enabled" && status != "disabled" {
+		c.RespondJSON(400, map[string]string{"error": "invalid client filter"})
+		return
+	}
 	scope := a.Services.Authz.ClientScope(PrincipalFromActor(c.Actor()))
 	result := a.Services.Clients.List(webservice.ListClientsInput{
-		Offset: requestIntValue(c, "offset"),
-		Limit:  requestIntValue(c, "limit"),
-		Search: requestEscapedString(c, "search"),
-		Sort:   requestEscapedString(c, "sort"),
-		Order:  requestEscapedString(c, "order"),
-		Host:   c.Host(),
+		Offset:     requestIntValue(c, "offset"),
+		Limit:      requestIntValue(c, "limit"),
+		Search:     requestEscapedString(c, "search"),
+		Sort:       requestEscapedString(c, "sort"),
+		Order:      requestEscapedString(c, "order"),
+		Host:       c.Host(),
+		Connection: connection,
+		Status:     status,
+		ClientID:   clientID,
+		Address:    strings.TrimSpace(requestString(c, "address")),
 		Visibility: webservice.ClientVisibility{
 			IsAdmin:         scope.All,
 			PrimaryClientID: scope.PrimaryClientID,
@@ -35,6 +55,7 @@ func (a *App) ListClients(c Context) {
 
 func (a *App) AddClient(c Context) {
 	id, err := a.Services.Clients.Add(webservice.AddClientInput{
+		Node:             requestString(c, "node"),
 		VKey:             requestEscapedString(c, "vkey"),
 		Remark:           requestEscapedString(c, "remark"),
 		User:             requestEscapedString(c, "u"),
@@ -88,7 +109,8 @@ func (a *App) GetClient(c Context) {
 
 func (a *App) EditClient(c Context) {
 	cfg := a.currentConfig()
-	if err := a.Services.Clients.Edit(webservice.EditClientInput{
+	result, err := a.Services.Clients.Edit(webservice.EditClientInput{
+		ExpectedRevision:        requestExpectedRevision(c),
 		ID:                      requestIntValue(c, "id"),
 		IsAdmin:                 sessionBool(c, "isAdmin"),
 		AllowUserChangeUsername: cfg.Feature.AllowUserChangeUsername,
@@ -112,8 +134,23 @@ func (a *App) EditClient(c Context) {
 		Access:                  requestAccessLists(c, ""),
 		RegisterKey:             requestString(c, "register_key"),
 		RegisterMaxHours:        requestIntValue(c, "register_max_hours"),
-	}); err != nil {
+	})
+	if err == nil || result.ConfigurationCommitted {
+		a.Emit(c, Event{
+			Name:     "client.updated",
+			Resource: "client",
+			Action:   "update",
+			Fields:   map[string]interface{}{"id": requestIntValue(c, "id")},
+		})
+	}
+	if err != nil {
+		if file.ClusterEnabled() {
+			respondClusterMutation(c, result, err)
+			return
+		}
 		switch {
+		case errors.Is(err, webservice.ErrForbidden):
+			respondClusterMutationError(c, err)
 		case errors.Is(err, webservice.ErrWebUsernameDuplicate):
 			ajax(c, "web login username duplicate, please reset", 0)
 		case errors.Is(err, webservice.ErrClientVKeyDuplicate):
@@ -127,17 +164,36 @@ func (a *App) EditClient(c Context) {
 		}
 		return
 	}
-	a.Emit(c, Event{
-		Name:     "client.updated",
-		Resource: "client",
-		Action:   "update",
-		Fields:   map[string]interface{}{"id": requestIntValue(c, "id")},
-	})
+
+	if file.ClusterEnabled() {
+		respondClusterMutation(c, result, nil)
+		return
+	}
 	ajax(c, "save success", 1)
 }
 
 func (a *App) ClearClient(c Context) {
-	if err := a.Services.Clients.Clear(requestIntValue(c, "id"), requestEscapedString(c, "mode"), sessionBool(c, "isAdmin")); err != nil {
+	if file.ClusterEnabled() {
+		if !sessionBool(c, "isAdmin") {
+			ajax(c, "modified fail", 0)
+			return
+		}
+		if requestIntValue(c, "id") > 0 {
+			a.controlClusterObject(c, "clients", requestEscapedString(c, "mode"), "clear")
+			return
+		}
+		if requestEscapedString(c, "mode") != "flow" {
+			ajax(c, "cluster configuration clears require an individual resource version", 0)
+			return
+		}
+	}
+
+	result, err := a.Services.Clients.Clear(requestIntValue(c, "id"), requestEscapedString(c, "mode"), sessionBool(c, "isAdmin"))
+	if file.ClusterEnabled() {
+		respondClusterMutation(c, result, err)
+		return
+	}
+	if err != nil {
 		ajax(c, "modified fail", 0)
 		return
 	}
@@ -145,6 +201,14 @@ func (a *App) ClearClient(c Context) {
 }
 
 func (a *App) ChangeClientStatus(c Context) {
+	if file.ClusterEnabled() {
+		action := "stop"
+		if requestBoolValue(c, "status") {
+			action = "start"
+		}
+		a.controlClusterObject(c, "clients", "status", action)
+		return
+	}
 	if err := a.Services.Clients.ChangeStatus(requestIntValue(c, "id"), requestBoolValue(c, "status")); err != nil {
 		ajax(c, "modified fail", 0)
 		return
@@ -153,6 +217,16 @@ func (a *App) ChangeClientStatus(c Context) {
 }
 
 func (a *App) UpdateClient(c Context) {
+	if file.ClusterEnabled() {
+		id, err := webservice.QueueClientCommand(requestIntValue(c, "id"), requestString(c, "node"), "update_client")
+		if err != nil {
+			ajax(c, "could not queue client update", 0)
+			return
+		}
+		respondQueuedCommand(c, id)
+		return
+	}
+
 	if _, err := a.Services.Clients.RequestUpdate(requestIntValue(c, "id")); err != nil {
 		switch {
 		case errors.Is(err, webservice.ErrClientOffline):
@@ -170,6 +244,9 @@ func (a *App) UpdateClient(c Context) {
 }
 
 func (a *App) DeleteClient(c Context) {
+	if a.deleteClusterObject(c, "clients") {
+		return
+	}
 	id := requestIntValue(c, "id")
 	if err := a.Services.Clients.Delete(id); err != nil {
 		ajax(c, "delete error", 0)
@@ -221,7 +298,13 @@ func clientRateRows(rows []*file.Client) []*clientRateRow {
 			continue
 		}
 		upload, download := row.CurrentRates()
-		result[i] = &clientRateRow{Client: row, NowConn: row.CurrentConnections(), UploadRate: upload, DownloadRate: download}
+		nowConn := row.CurrentConnections()
+		snapshot, err := webservice.ClusterObjectSnapshot(row)
+		if err != nil {
+			continue
+		}
+		row = snapshot
+		result[i] = &clientRateRow{Client: row, NowConn: nowConn, UploadRate: upload, DownloadRate: download}
 	}
 	return result
 }

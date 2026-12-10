@@ -20,7 +20,7 @@ func TestConnectionHistoryPairsAndRestart(t *testing.T) {
 		h.record(false, now.Add(time.Duration(i)*time.Minute+time.Second))
 		h.record(false, now)
 	}
-	if len(h.events) != 5 || h.events[0].OnlineTime != "2026-10-20 01:21:03" || h.events[0].OfflineTime != "2026-10-20 01:21:04" {
+	if len(h.events) != 24 || h.events[0].OnlineTime != "2026-10-20 01:02:03" || h.events[0].OfflineTime != "2026-10-20 01:02:04" {
 		t.Fatalf("unexpected history: %+v", h.events)
 	}
 	h.record(true, now.Add(time.Hour))
@@ -34,11 +34,11 @@ func TestConnectionHistoryPairsAndRestart(t *testing.T) {
 	}
 	restored.record(false, now.Add(2*time.Hour))
 	restored.record(true, now.Add(3*time.Hour))
-	if len(restored.events) != 5 || restored.events[3].OfflineTime != "" || restored.events[4].OnlineTime != "2026-10-20 04:02:03" {
+	if len(restored.events) != 26 || restored.events[24].OfflineTime != "" || restored.events[25].OnlineTime != "2026-10-20 04:02:03" {
 		t.Fatalf("restart changed incomplete pair: %+v", restored.events)
 	}
 	restored.record(false, now.Add(4*time.Hour))
-	if restored.events[4].OfflineTime != "2026-10-20 05:02:03" {
+	if restored.events[25].OfflineTime != "2026-10-20 05:02:03" {
 		t.Fatal("new session not closed")
 	}
 }
@@ -57,8 +57,8 @@ func TestConnectionHistoryConcurrentSnapshot(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if len(h.events) > 5 {
-		t.Fatal("unbounded history")
+	if len(h.events) == 0 || len(h.events) > 200 {
+		t.Fatal("unexpected history size")
 	}
 }
 
@@ -73,7 +73,7 @@ func TestConnectionHistoryConfiguredLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { set("5") })
+	t.Cleanup(func() { set("-1") })
 	set("2")
 	h := new(ConnectionHistory)
 	for i := 0; i < 6; i++ {
@@ -89,7 +89,33 @@ func TestConnectionHistoryConfiguredLimit(t *testing.T) {
 		t.Fatal("disabled history retained records")
 	}
 	set("-1")
-	if connectionHistoryLimit() != 5 {
-		t.Fatal("negative limit did not fall back")
+	for i := 0; i < 30; i++ {
+		h.record(true, time.Now())
+		h.record(false, time.Now())
+	}
+	if len(h.events) != 30 {
+		t.Fatal("unlimited history was truncated")
+	}
+	data, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored ConnectionHistory
+	if err = json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.events) != 30 {
+		t.Fatal("unlimited history lost during serialization")
+	}
+	set("5")
+	if _, err = json.Marshal(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.events) != 5 {
+		t.Fatal("explicit history limit was ignored")
+	}
+	set("-2")
+	if connectionHistoryLimit() != -1 {
+		t.Fatal("invalid negative limit did not fall back")
 	}
 }

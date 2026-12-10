@@ -81,8 +81,8 @@ func (r *socks5UDPRegistry) LocalAddr() net.Addr {
 	return r.listener.LocalAddr()
 }
 
-func (r *socks5UDPRegistry) newSession(control net.Conn, requestedPort int) (*socks5UDPSession, error) {
-	session, err := newSocks5UDPSession(r, control, requestedPort)
+func (r *socks5UDPRegistry) newSession(control net.Conn, requestedPort int, clients ...*file.Client) (*socks5UDPSession, error) {
+	session, err := newSocks5UDPSession(r, control, requestedPort, clients...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,10 +193,11 @@ func (r *socks5UDPRegistry) readLoop() {
 }
 
 func (r *socks5UDPRegistry) shouldDropClientDatagram(addr *net.UDPAddr) bool {
-	if addr == nil || !r.bridge.IsServer() || r.task == nil || r.task.Client == nil {
+	if addr == nil || !r.bridge.IsServer() || r.task == nil {
 		return false
 	}
-	return datagramDenied(addr, r.task.Client, &r.task.SourceLists)
+	client := r.task.ClientSnapshot()
+	return client != nil && datagramDenied(addr, client, &r.task.SourceLists)
 }
 
 func (r *socks5UDPRegistry) pickSession(addr *net.UDPAddr) *socks5UDPSession {
@@ -360,6 +361,7 @@ func (r *socks5UDPRegistry) collectIdleSessions(now time.Time, idleTimeout time.
 }
 
 type socks5UDPSession struct {
+	client        *file.Client
 	auditMu       sync.Mutex
 	audits        map[string]*accesslog.Session
 	auditWG       sync.WaitGroup
@@ -383,14 +385,21 @@ type socks5UDPSession struct {
 	boundKey  string
 }
 
-func newSocks5UDPSession(registry *socks5UDPRegistry, control net.Conn, requestedPort int) (*socks5UDPSession, error) {
+func newSocks5UDPSession(registry *socks5UDPRegistry, control net.Conn, requestedPort int, clients ...*file.Client) (*socks5UDPSession, error) {
 	if registry == nil {
 		return nil, errors.New("nil socks5 udp registry")
 	}
 	if control == nil {
 		return nil, errors.New("nil socks5 udp control conn")
 	}
-	if err := validateSocks5UDPTunnelTask(registry.task); err != nil {
+	var client *file.Client
+	if registry.task != nil {
+		client = registry.task.ClientSnapshot()
+	}
+	if len(clients) > 0 {
+		client = clients[0]
+	}
+	if err := validateSocks5UDPTunnelClient(registry.task, client); err != nil {
 		return nil, err
 	}
 
@@ -401,6 +410,7 @@ func newSocks5UDPSession(registry *socks5UDPRegistry, control net.Conn, requeste
 
 	session := &socks5UDPSession{
 		registry:      registry,
+		client:        client,
 		control:       control,
 		timeout:       socks5UDPAssociateIdleTimeout,
 		clientIPKey:   clientIP.String(),
@@ -415,18 +425,26 @@ func newSocks5UDPSession(registry *socks5UDPRegistry, control net.Conn, requeste
 }
 
 func validateSocks5UDPTunnelTask(task *file.Tunnel) error {
+	var client *file.Client
+	if task != nil {
+		client = task.ClientSnapshot()
+	}
+	return validateSocks5UDPTunnelClient(task, client)
+}
+
+func validateSocks5UDPTunnelClient(task *file.Tunnel, client *file.Client) error {
 	switch {
 	case task == nil:
 		return errors.New("nil socks5 udp task")
-	case task.Client == nil:
+	case client == nil:
 		return errors.New("nil socks5 udp task client")
-	case task.Client.Cnf == nil:
+	case client.Cnf == nil:
 		return errors.New("nil socks5 udp client config")
 	case task.Target == nil:
 		return errors.New("nil socks5 udp target")
 	case task.Flow == nil:
 		return errors.New("nil socks5 udp task flow")
-	case task.Client.Flow == nil:
+	case client.Flow == nil:
 		return errors.New("nil socks5 udp client flow")
 	default:
 		return nil
@@ -435,25 +453,26 @@ func validateSocks5UDPTunnelTask(task *file.Tunnel) error {
 
 func (s *socks5UDPSession) openTunnel() error {
 	task := s.registry.task
+	client := s.client
 	link := conn.NewLink(
 		"udp5",
 		"",
-		task.Client.Cnf.Crypt,
-		task.Client.Cnf.Compress,
+		client.Cnf.Crypt,
+		client.Cnf.Compress,
 		s.control.RemoteAddr().String(),
 		s.registry.allowLocalProxy && task.Target.LocalProxy,
 	)
 	link.Option.Timeout = s.timeout
 
-	target, err := s.registry.bridge.SendLinkInfo(task.Client.Id, link, task)
+	target, err := s.registry.bridge.SendLinkInfo(client.Id, link, task)
 	if err != nil {
 		return err
 	}
 	timeoutConn := netx.NewTimeoutConn(target, link.Option.Timeout)
-	rateConn := rate.NewRateConn(timeoutConn, task.Client.Rate, task.RateLimiter())
+	rateConn := rate.NewRateConn(timeoutConn, client.Rate, task.RateLimiter())
 	// The session owns the framed connection and closes it in Close.
 	//noinspection GoResourceLeak
-	flowConn := conn.NewFlowConn(rateConn, task.Flow, task.Client.Flow)
+	flowConn := conn.NewFlowConn(rateConn, task.Flow, client.Flow)
 	s.framed = netx.NewFramedConn(flowConn, netx.WithFramedDatagrams())
 	return nil
 }
@@ -612,7 +631,8 @@ func (s *socks5UDPSession) auditFor(target string) *accesslog.Session {
 		source = addr.String()
 	}
 	task := s.registry.task
-	a := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "socks5_udp", ClientID: task.Client.Id, TunnelID: task.Id, Source: source, Target: target})
+	client := s.client
+	a := accesslog.Start(accesslog.Record{Kind: "connection", Protocol: "socks5_udp", ClientID: client.Id, TunnelID: task.Id, Source: source, Target: target})
 	s.audits[target] = a
 	return a
 }

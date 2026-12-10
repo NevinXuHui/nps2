@@ -23,6 +23,7 @@ import (
 
 type TunnelModeServer struct {
 	*BaseServer
+	client            *file.Client // fixed for one accepted connection
 	process           process
 	address           string
 	listener          net.Listener
@@ -123,17 +124,26 @@ func (s *TunnelModeServer) DialVirtual(rAddr string) (net.Conn, error) {
 	return a, nil
 }
 
+// clientSnapshot also supports direct process callers that bypass handleConn.
+func (s *TunnelModeServer) clientSnapshot() *file.Client {
+	if s.client != nil {
+		return s.client
+	}
+	return s.Task.ClientSnapshot()
+}
+
 func (s *TunnelModeServer) handleConn(c net.Conn) {
 	if c == nil {
 		return
 	}
+	client := s.clientSnapshot()
 	var audit *accesslog.Session
 	if s.Bridge.IsServer() && accesslog.Default() != nil {
 		target := ""
 		if s.Task.Target != nil {
 			target = s.Task.Target.TargetStr
 		}
-		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: s.Task.Mode, ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Source: c.RemoteAddr().String(), Listener: c.LocalAddr().String(), Target: target})
+		audit = accesslog.Start(accesslog.Record{Kind: "connection", Protocol: s.Task.Mode, ClientID: client.Id, TunnelID: s.Task.Id, Source: c.RemoteAddr().String(), Listener: c.LocalAddr().String(), Target: target})
 		c = &accesslog.CountConn{Conn: c, Session: audit}
 	}
 	defer audit.Finish(nil)
@@ -148,18 +158,20 @@ func (s *TunnelModeServer) handleConn(c net.Conn) {
 	}()
 
 	if s.Bridge.IsServer() {
-		release, err := s.AcquireForwarding(s.Task.Client, s.Task.ControlGroup())
+		release, err := s.AcquireForwarding(client, s.Task.ControlGroupForClient(client))
 		if err != nil {
 			audit.SetError(err)
-			logs.Warn("client Id %d, task Id %d, error %v, when tcp connection", s.Task.Client.Id, s.Task.Id, err)
+			logs.Warn("client Id %d, task Id %d, error %v, when tcp connection", client.Id, s.Task.Id, err)
 			_ = c.Close()
 			return
 		}
 		defer release()
 	}
-	logs.Trace("new tcp connection,local port %d,client %d,remote address %v", s.Task.Port, s.Task.Client.Id, c.RemoteAddr())
+	logs.Trace("new tcp connection,local port %d,client %d,remote address %v", s.Task.Port, client.Id, c.RemoteAddr())
 
-	audit.SetError(s.process(conn.NewConn(c), s))
+	// Share runtime ownership, but pin policy for the entire handshake and relay.
+	request := &TunnelModeServer{BaseServer: s.BaseServer, client: client, socks5UDP: s.socks5UDP}
+	audit.SetError(s.process(conn.NewConn(c), request))
 }
 
 func (s *TunnelModeServer) usesSocks5UDP() bool {
@@ -174,17 +186,18 @@ type process func(c *conn.Conn, s *TunnelModeServer) error
 
 // ProcessTunnel tcp proxy
 func ProcessTunnel(c *conn.Conn, s *TunnelModeServer) error {
+	client := s.clientSnapshot()
 	targetAddr, err := s.Task.Target.GetRandomTarget()
 	if err != nil {
 		if s.Task.Mode != "file" && s.Bridge.IsServer() {
 			_ = c.Close()
-			logs.Warn("tcp port %d, client Id %d, task Id %d connect error %v", s.Task.Port, s.Task.Client.Id, s.Task.Id, err)
+			logs.Warn("tcp port %d, client Id %d, task Id %d connect error %v", s.Task.Port, client.Id, s.Task.Id, err)
 			return err
 		}
 		targetAddr = ""
 	}
 
-	return s.DealClient(c, s.Task.Client, targetAddr, nil, common.ConnTCP, nil, []*file.Flow{s.Task.Flow, s.Task.Client.Flow}, s.Task.Target.ProxyProtocol, s.Task.Target.LocalProxy, s.Task)
+	return s.DealClient(c, client, targetAddr, nil, common.ConnTCP, nil, []*file.Flow{s.Task.Flow, client.Flow}, s.Task.Target.ProxyProtocol, s.Task.Target.LocalProxy, s.Task)
 }
 
 // httpProxyHeaderTimeout bounds how long a client may take to send a request header.
@@ -192,6 +205,7 @@ const httpProxyHeaderTimeout = 10 * time.Second
 
 // ProcessHttp http proxy
 func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
+	client := s.clientSnapshot()
 	if err := c.SetReadDeadline(time.Now().Add(httpProxyHeaderTimeout)); err != nil {
 		_ = c.Close()
 		return err
@@ -205,25 +219,25 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 		logs.Info("%v", err)
 		return err
 	}
-	if !common.CheckProxyAuth(r, s.Task.Client.Cnf.U, s.Task.Client.Cnf.P, file.GetAccountMap(s.Task.MultiAccount), file.GetAccountMap(s.Task.UserAuth)) {
+	if !common.CheckProxyAuth(r, client.Cnf.U, client.Cnf.P, file.GetAccountMap(s.Task.MultiAccount), file.GetAccountMap(s.Task.UserAuth)) {
 		_, _ = c.Write([]byte(common.ProxyAuthRequiredBytes))
 		_ = c.Close()
 		return errors.New("407 Proxy Authentication Required")
 	}
 	if s.Task != nil && s.Task.Mode == "mixProxy" && s.Task.DestAclMode != file.AclOff {
 		if !s.Task.AllowsDestination(addr) {
-			logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s", s.Task.Client.Id, s.Task.Id, common.ExtractHost(addr))
+			logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s", client.Id, s.Task.Id, common.ExtractHost(addr))
 			_, _ = c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"))
 			_ = c.Close()
 			return errors.New("destination denied by dest acl")
 		}
 	}
 	remoteAddr := c.Conn.RemoteAddr().String()
-	logs.Debug("http proxy request, client=%d method=%s, host=%s, url=%s, remote address=%s, target=%s", s.Task.Client.Id, r.Method, r.Host, r.URL.RequestURI(), remoteAddr, addr)
+	logs.Debug("http proxy request, client=%d method=%s, host=%s, url=%s, remote address=%s, target=%s", client.Id, r.Method, r.Host, r.URL.RequestURI(), remoteAddr, addr)
 	if r.Method == http.MethodConnect {
 		_, _ = c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
 		// Bytes the client sent right after the CONNECT header belong to the tunnel.
-		return s.DealClient(c, s.Task.Client, addr, rest, common.ConnTCP, nil, []*file.Flow{s.Task.Flow, s.Task.Client.Flow}, 0, s.Task.Target.LocalProxy, s.Task)
+		return s.DealClient(c, client, addr, rest, common.ConnTCP, nil, []*file.Flow{s.Task.Flow, client.Flow}, 0, s.Task.Target.LocalProxy, s.Task)
 	}
 	var server *http.Server
 
@@ -232,19 +246,19 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if s.Task != nil && s.Task.Mode == "mixProxy" && s.Task.DestAclMode != file.AclOff {
 				if !s.Task.AllowsDestination(addr) {
-					logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s", s.Task.Client.Id, s.Task.Id, common.ExtractHost(addr))
+					logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s", client.Id, s.Task.Id, common.ExtractHost(addr))
 					return nil, errors.New("destination denied by dest acl")
 				}
 			}
-			isLocal := s.AllowLocalProxy && s.Task.Target.LocalProxy || s.Task.Client.Id < 0
-			link := conn.NewLink("tcp", addr, s.Task.Client.Cnf.Crypt, s.Task.Client.Cnf.Compress, remoteAddr, isLocal)
-			target, err := s.Bridge.SendLinkInfo(s.Task.Client.Id, link, nil)
+			isLocal := s.AllowLocalProxy && s.Task.Target.LocalProxy || client.Id < 0
+			link := conn.NewLink("tcp", addr, client.Cnf.Crypt, client.Cnf.Compress, remoteAddr, isLocal)
+			target, err := s.Bridge.SendLinkInfo(client.Id, link, nil)
 			if err != nil {
 				logs.Trace("DialContext: connection to host %s (target %s) failed: %v", r.Host, addr, err)
 				return nil, err
 			}
-			rawConn := conn.GetConn(target, link.Crypt, link.Compress, s.Task.Client.Rate, true, isLocal, s.Task.RateLimiter())
-			return conn.NewFlowConn(rawConn, s.Task.Flow, s.Task.Client.Flow), nil
+			rawConn := conn.GetConn(target, link.Crypt, link.Compress, client.Rate, true, isLocal, s.Task.RateLimiter())
+			return conn.NewFlowConn(rawConn, s.Task.Flow, client.Flow), nil
 		},
 	}
 	defer transport.CloseIdleConnections()
@@ -311,7 +325,7 @@ func ProcessHttp(c *conn.Conn, s *TunnelModeServer) error {
 			}
 			idleMu.Unlock()
 		}()
-		meta := accesslog.Record{ClientID: s.Task.Client.Id, TunnelID: s.Task.Id, Target: req.URL.Host}
+		meta := accesslog.Record{ClientID: client.Id, TunnelID: s.Task.Id, Target: req.URL.Host}
 		if cc, ok := c.Conn.(*accesslog.CountConn); ok {
 			meta.ParentID = cc.Session.Snapshot().ID
 		}

@@ -77,7 +77,7 @@
     $.fn.cloudLang = function () {
         $.ajax({
             type: 'GET',
-            url: window.nps.web_base_url + '/static/page/languages.xml?v=' + window.nps.version,
+            url: window.nps.web_base_url + '/static/page/languages.xml?v=' + window.nps.version + '&acl_labels=1',
             dataType: 'xml',
             success: function (xml) {
                 languages['content'] = xml2json($(xml).children())['content'];
@@ -256,6 +256,19 @@ $(window).on('pageshow', function (e) {
     }
 });
 
+function serializeAccessListForm(form) {
+    var fields = form.serializeArray();
+    form.find('select[data-geoip-for]').each(function () {
+        var name = this.dataset.geoipFor;
+        var field = fields.find(function (item) { return item.name === name; });
+        var selected = $(this).val() || [];
+        if (field && selected.length) {
+            field.value = [field.value].concat(selected).filter(Boolean).join('\n');
+        }
+    });
+    return fields;
+}
+
 function submitform(action, url, postdata, trigger) {
     var lock = submitScope(trigger);
     if (lock.scope.data('submitting')) return;
@@ -333,12 +346,28 @@ function initListBatch(kind, baseURL) {
     var button = $('<button type="button" class="btn btn-primary" disabled><span langtag="word-batchexecute">Apply</span></button>');
     var count = $('<span class="text-muted small text-nowrap" aria-live="polite"></span>');
     controls.append(select, button, count);
+    var quickActions = $();
+    if (kind === 'client') {
+        [['start', 'fa-play', '批量启用'], ['stop', 'fa-pause', '批量停用']].forEach(function (item) {
+            var quick = $('<button type="button" class="btn" disabled></button>')
+                .addClass(item[0] === 'start' ? 'btn-primary' : 'btn-warning')
+                .append($('<i aria-hidden="true"></i>').addClass('fa ' + item[1]), document.createTextNode(' ' + item[2]));
+            quick.on('click', function () {
+                if (busy) return;
+                select.val(item[0]).trigger('change');
+                button.trigger('click');
+            });
+            quickActions = quickActions.add(quick);
+        });
+        controls.prepend(quickActions);
+    }
     toolbar.append(controls);
     var busy = false;
     function update() {
         var n = table.bootstrapTable('getSelections').length;
         count.text(text('info-batchselected', 'Selected (current page): {count}').replace('{count}', n));
         button.prop('disabled', busy || !n || !select.val());
+        quickActions.prop('disabled', busy || !n);
     }
     function reset() {
         if (!busy) table.bootstrapTable('uncheckAll');
@@ -366,11 +395,14 @@ function initListBatch(kind, baseURL) {
         box.attr('aria-busy', 'true').addClass('list-batch-running');
         select.prop('disabled', true);
         button.prop('disabled', true);
+        quickActions.prop('disabled', true);
+        if (kind === 'client') $('#client-filters :input').prop('disabled', true);
         var completed = 0, succeeded = 0, failures = [];
         function finish() {
             busy = false;
             box.removeAttr('aria-busy').removeClass('list-batch-running');
             select.prop('disabled', false);
+            if (kind === 'client') $('#client-filters :input').prop('disabled', false);
             table.bootstrapTable('uncheckAll');
             table.bootstrapTable('refresh', {silent: true});
             update();
@@ -415,7 +447,7 @@ function initListBatch(kind, baseURL) {
         next();
     });
     update();
-    $('body').setLang('.list-batch-controls');
+    if (languages.content) $('body').setLang('.list-batch-controls');
 }
 
 // compareVersion compares dotted versions numerically segment by segment,

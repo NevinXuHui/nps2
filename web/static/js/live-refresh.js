@@ -69,7 +69,7 @@
         TotalFlow: ['TotalFlow'], ActualFlow: ['ActualFlow'],
         FlowRemain: ['FlowRemain'], TimeRemain: [],
         NowConn: ['NowConn'], IsConnect: ['IsConnect'], 'Client.IsConnect': ['Client.IsConnect'],
-        Status: ['Status'], RunStatus: ['RunStatus'], IsClose: ['IsClose']
+        Status: ['Status'], RunStatus: ['RunStatus','Status','WaitingClient','ApplyState','AppliedRevision','ApplyError','Revision'], IsClose: ['IsClose']
     };
     function path(row, field) { return field.split('.').reduce(function (v, key) { return v == null ? undefined : v[key]; }, row); }
     function assign(row, field, value) {
@@ -82,15 +82,55 @@
     };
     window.npsHistoryHTML = function (events) {
         if (!events || !events.length) return '';
-        return '<b langtag="word-connectionhistory"></b>: <div style="overflow-x:auto;margin-top:4px"><div style="display:grid;grid-template-columns:repeat(5,max-content);column-gap:14px;row-gap:2px;white-space:nowrap;line-height:1.4">'
+        function timestamp(value) {
+            if (!value) return '<span class="client-history-empty">—</span>';
+            var parts = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(value);
+            if (!parts) return escapeHtml(value);
+            return '<time datetime="' + parts[1] + 'T' + parts[2] + '"><span>' + parts[1] + '</span><span>' + parts[2] + '</span></time>';
+        }
+        return '<div class="client-history-heading"><strong langtag="word-connectionhistory"></strong><span class="client-history-count">' + events.length
+            + '</span></div><div class="client-history-scroll" tabindex="0" role="region" aria-label="上线/离线历史"><table class="client-history-table"><thead><tr><th scope="col">#</th><th scope="col" langtag="word-online"></th><th scope="col" langtag="word-offline"></th></tr></thead><tbody>'
             + events.slice().reverse().map(function (event, index) {
-                return '<span style="text-align:right">' + (index + 1) + '.</span><span langtag="word-online"></span><span>' + escapeHtml(event.OnlineTime)
-                    + '</span><span langtag="word-offline"></span><span>' + escapeHtml(event.OfflineTime || '-') + '</span>';
-            }).join('') + '</div></div>';
+                return '<tr><td class="client-history-index">' + (index + 1) + '</td><td>' + timestamp(event.OnlineTime)
+                    + '</td><td>' + timestamp(event.OfflineTime) + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
     };
     window.initListLive = function (resource, baseURL) {
         var table = $('#table'), serial = 0, cursor = 0;
         table.on('load-success.bs.table page-change.bs.table search.bs.table sort.bs.table column-switch.bs.table expand-row.bs.table collapse-row.bs.table refresh.bs.table', function () { serial++; });
+        function columnFields(field) {
+            return resource === 'tunnel' && field === 'ApplyState' ? dependencies.RunStatus : dependencies[field];
+        }
+        // A resource may expose more fields than one API item permits.
+        function sample(items, global) {
+            var batches = [[]];
+            items.forEach(function (item) {
+                var runtime = resource === 'tunnel' && item.fields.indexOf('RunStatus') >= 0 ? dependencies.RunStatus : [];
+                var fields = runtime.concat(item.fields.filter(function (field) { return runtime.indexOf(field) < 0; }));
+                for (var offset = 0, index = 0; offset < fields.length; offset += 16, index++) {
+                    if (!batches[index]) batches[index] = [];
+                    batches[index].push({id:item.id,fields:fields.slice(offset, offset + 16)});
+                }
+            });
+            var result = $.Deferred(), requests = [], merged = {}, traffic, remaining = batches.length;
+            batches.forEach(function (batch, index) {
+                var request = $.ajax({type:'POST',url:baseURL + '/live/status',dataType:'json',timeout:10000,
+                    data:{resource:resource,items:JSON.stringify(batch),global:index === 0 ? global : ''}
+                });
+                requests.push(request);
+                request.done(function (response) {
+                    if (response && Array.isArray(response.rows)) response.rows.forEach(function (row) {
+                        var entry = merged[row.Id] || (merged[row.Id] = {Id:row.Id});
+                        Object.keys(row).forEach(function (field) { entry[field] = row[field]; });
+                    });
+                    if (response && response.traffic) traffic = response.traffic;
+                    if (--remaining === 0) result.resolve({rows:Object.keys(merged).map(function (id) { return merged[id]; }),traffic:traffic});
+                }).fail(function (xhr, status) { result.reject(xhr, status); });
+            });
+            var promise = result.promise();
+            promise.abort = function () { requests.forEach(function (request) { if (request.abort) request.abort(); }); };
+            return promise;
+        }
         function rowsOnScreen() {
             var data = table.bootstrapTable('getData'), rows = [];
             table.find('> tbody > tr[data-index]').each(function () {
@@ -112,17 +152,15 @@
             });
             rows.forEach(function (entry) {
                 var fields = {};
-                columns.forEach(function (column) { (dependencies[column.field] || []).forEach(function (f) { fields[f] = true; }); });
-                entry.tr.next('.detail-view').find('[data-live-field]').each(function () { if ($(this).closest('.detail-view').is(':visible')) fields[$(this).attr('data-live-field')] = true; });
+                columns.forEach(function (column) { (columnFields(column.field) || []).forEach(function (f) { fields[f] = true; }); });
+                entry.tr.next('.detail-view').find('[data-live-field]').each(function () { if ($(this).closest('.detail-view').is(':visible')) (columnFields($(this).attr('data-live-field')) || [$(this).attr('data-live-field')]).forEach(function (field) { fields[field] = true; }); });
                 if (Object.keys(fields).length) items.push({id: entry.row.Id, fields: Object.keys(fields)});
             });
             if (items.length > 200) { var all = items; items = all.slice(cursor, cursor + 200); cursor = (cursor + 200 >= all.length) ? 0 : cursor + 200; }
             var global = resource === 'client' && $('#global_traffic').is(':visible') ? 'In,Out,InBps,OutBps' : '';
             if (!items.length && !global) return null;
             var generation = serial;
-            return $.ajax({type: 'POST', url: baseURL + '/live/status', dataType: 'json', timeout: 10000,
-                data: {resource: resource, items: JSON.stringify(items), global: global}
-            }).done(function (result) {
+            return sample(items, global).done(function (result) {
                 if (!eligible() || generation !== serial || !result || !Array.isArray(result.rows)) return;
                 result.rows.forEach(function (patch) {
                     var entry = rows.filter(function (e) { return e.row.Id === patch.Id; })[0];
@@ -131,16 +169,16 @@
                     Object.keys(patch).forEach(function (field) { if (field !== 'Id') { changed[field] = JSON.stringify(path(entry.row, field)) !== JSON.stringify(patch[field]); assign(entry.row, field, patch[field]); } });
                     var headers = table.find('> thead > tr').last().children('th');
                     columns.forEach(function (column, index) {
-                        if (!Object.prototype.hasOwnProperty.call(dependencies, column.field)) return;
-                        if (column.field !== 'TimeRemain' && !(dependencies[column.field] || []).some(function (f) { return changed[f]; })) return;
+                        if (!columnFields(column.field)) return;
+                        if (column.field !== 'TimeRemain' && !(columnFields(column.field) || []).some(function (f) { return changed[f]; })) return;
                         var value = path(entry.row, column.field), html = typeof column.formatter === 'function' ? column.formatter.call(column, value, entry.row, entry.index, column.field) : value;
                         var header = headers.filter(function () { return $(this).attr('data-field') === column.field; });
                         var cell = table.bootstrapTable('getOptions').cardView ? entry.tr.find('.card-view').filter(function () { return $(this).hasClass('card-view-field-' + column.field); }).find('.card-view-value') : (header.length ? entry.tr.children('td').eq(header.index()) : $());
                         if (cell.html() !== String(html)) cell.html(html).addClass('nps-live-changed');
                     });
                     entry.tr.next('.detail-view').find('[data-live-field]').each(function () {
-                        var field = $(this).attr('data-live-field'); if (!Object.prototype.hasOwnProperty.call(patch, field) || !changed[field]) return;
-                        var value = patch[field], html = field === 'ConnectionHistory' ? npsHistoryHTML(value) : field.indexOf('Flow.') === 0 ? changeunit(value) : escapeHtml(value);
+                        var field = $(this).attr('data-live-field'); if (!Object.prototype.hasOwnProperty.call(patch, field) || !(columnFields(field) || [field]).some(function (f) { return changed[f]; })) return;
+                        var value = patch[field], html = resource === 'tunnel' && field === 'RunStatus' && typeof tunnelRuntimeBadge === 'function' ? (tunnelRuntimeBadge(entry.row) || (entry.row.RunStatus ? '运行中' : '已关闭')) : field === 'ConnectionHistory' ? npsHistoryHTML(value) : field.indexOf('Flow.') === 0 ? changeunit(value) : escapeHtml(value);
                         if ($(this).html() !== html) $(this).html(html).addClass('nps-live-changed');
                     });
                 });

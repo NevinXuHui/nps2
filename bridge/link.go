@@ -36,12 +36,6 @@ func (s *Bridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (ta
 		return nil, errors.New("link is nil")
 	}
 
-	clientValue, ok := s.Client.Load(clientId)
-	if !ok {
-		err = fmt.Errorf("the client %d is not connect", clientId)
-		return
-	}
-
 	// if the proxy type is local
 	if link.LocalProxy || clientId < 0 {
 		if link.ConnType == "udp5" {
@@ -98,6 +92,12 @@ func (s *Bridge) SendLinkInfo(clientId int, link *conn.Link, t *file.Tunnel) (ta
 			network = "udp"
 		}
 		target, err = net.DialTimeout(network, common.FormatAddress(link.Host), linkOpenTimeout(link))
+		return
+	}
+
+	clientValue, ok := s.Client.Load(clientId)
+	if !ok {
+		err = fmt.Errorf("the client %d is not connect", clientId)
 		return
 	}
 

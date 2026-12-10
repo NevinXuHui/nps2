@@ -147,6 +147,16 @@
         },
         // 表格的列
         columns: [
+ {{if .cluster_enabled}}
+ {field:'Node',title:'所属节点',formatter:function(value){return $('<span>').text(value||'').prop('outerHTML');}},
+
+ {field:'ApplyState',title:'节点应用状态',formatter:function(value,row){
+  var text=value==='failed'?'应用失败：'+(row.ApplyError||'资源未启动'):value==='pending'?'待所属节点应用':'已应用';
+  return $('<span>').text(text+' · v'+row.Revision+' / '+(row.AppliedRevision||0)).prop('outerHTML');
+ }},
+
+ {{end}}
+
             {field: '_selected', checkbox: true, switchable: false, clickToSelect: false},
 
             {
@@ -559,3 +569,5 @@
     initListLive('host', '{{.web_base_url}}');
     initListBatch('host', '{{.web_base_url}}');
 </script>
+
+ {{if .cluster_enabled}}<script>$(function(){initClusterStateLive('host','{{.web_base_url}}');});</script>{{end}}

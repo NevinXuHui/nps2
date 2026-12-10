@@ -121,6 +121,21 @@ func changeTunnelStatus(id int, name, action string) error {
 		return err
 	}
 
+	if file.ClusterEnabled() && strings.TrimSpace(name) == "flow" {
+		if normalizeAction(action) != "clear" {
+			return fmt.Errorf("unsupported flow operation")
+		}
+		_, err := queueResourceCommand(tunnel.Node, "reset_flow", "tasks", id)
+		return err
+	}
+
+	if err := applyTunnelStatus(tunnel, name, action); err != nil {
+		return err
+	}
+	return DefaultBackend().repo().SaveTunnel(tunnel)
+}
+
+func applyTunnelStatus(tunnel *file.Tunnel, name, action string) error {
 	switch strings.TrimSpace(name) {
 	case "http":
 		if err := applyBoolAction(&tunnel.HttpProxy, action); err != nil {
@@ -149,7 +164,7 @@ func changeTunnelStatus(id int, name, action string) error {
 		return fmt.Errorf("unknown name: %q", name)
 	}
 
-	return DefaultBackend().repo().SaveTunnel(tunnel)
+	return nil
 }
 
 func changeHostStatus(id int, name, action string) error {
@@ -158,6 +173,21 @@ func changeHostStatus(id int, name, action string) error {
 		return err
 	}
 
+	if file.ClusterEnabled() && strings.TrimSpace(name) == "flow" {
+		if normalizeAction(action) != "clear" {
+			return fmt.Errorf("unsupported flow operation")
+		}
+		_, err := queueResourceCommand(host.Node, "reset_flow", "hosts", id)
+		return err
+	}
+
+	if err := applyHostStatus(host, name, action); err != nil {
+		return err
+	}
+	return DefaultBackend().repo().SaveHost(host, "")
+}
+
+func applyHostStatus(host *file.Host, name, action string) error {
 	switch strings.TrimSpace(name) {
 	case "flow":
 		if normalizeAction(action) != "clear" {
@@ -208,10 +238,11 @@ func changeHostStatus(id int, name, action string) error {
 
 	host.CertType = common.GetCertType(host.CertFile)
 	host.CertHash = crypt.FNV1a64(host.CertType, host.CertFile, host.KeyFile)
-	return DefaultBackend().repo().SaveHost(host, "")
+	return nil
 }
 
 func clearClientStatusByID(id int, name string) error {
+
 	if id == 0 {
 		DefaultBackend().repo().RangeClients(func(client *file.Client) bool {
 			clearClientStatus(client, name)
@@ -242,13 +273,13 @@ func clearClientStatus(client *file.Client, name string) {
 		client.ExportFlow = 0
 		client.InletFlow = 0
 		DefaultBackend().repo().RangeHosts(func(host *file.Host) bool {
-			if host.Client.Id == client.Id {
+			if host.ClientSnapshot().Id == client.Id {
 				host.Flow.ResetTraffic()
 			}
 			return true
 		})
 		DefaultBackend().repo().RangeTunnels(func(tunnel *file.Tunnel) bool {
-			if tunnel.Client.Id == client.Id {
+			if tunnel.ClientSnapshot().Id == client.Id {
 				tunnel.Flow.ResetTraffic()
 			}
 			return true
@@ -263,6 +294,10 @@ func clearClientStatus(client *file.Client, name string) {
 		client.SetMaxConn(0)
 	case "tunnel_limit":
 		client.MaxTunnelNum = 0
+	}
+
+	if file.ClusterEnabled() {
+		return
 	}
 
 	var limit int64

@@ -13,8 +13,10 @@ import (
 )
 
 type Country struct {
-	Code string `json:"code,omitempty"`
-	Name string `json:"name"`
+	Code   string `json:"code,omitempty"`
+	Name   string `json:"name"`
+	Region string `json:"region,omitempty"`
+	City   string `json:"city,omitempty"`
 }
 
 // Resolver keeps a prefix index until the file changes. It never makes network requests.
@@ -27,6 +29,8 @@ type Resolver struct {
 	loaded       bool
 	prefixes     map[netip.Prefix]Country
 	bits4, bits6 []int
+	cities       [2]cityIndex
+	cityCache    map[netip.Addr]Country
 }
 
 var unknown = Country{Name: "未知"}
@@ -80,8 +84,13 @@ func (r *Resolver) Lookup(path string, ips []string) []Country {
 	if !r.loaded || r.generation != generation {
 		r.rebuild()
 	}
+	r.reloadCities(path)
 	for i, ip := range addrs {
 		if !ip.IsValid() {
+			continue
+		}
+		if cached, ok := r.cityCache[ip]; ok {
+			out[i] = cached
 			continue
 		}
 		bits := r.bits6
@@ -94,12 +103,26 @@ func (r *Resolver) Lookup(path string, ips []string) []Country {
 				break
 			}
 		}
+		family := 1
+		if ip.Is4() {
+			family = 0
+		}
+		if index := r.cities[family].searcher; index != nil {
+			if region, err := index.Search(ip.AsSlice()); err == nil {
+				out[i] = cityLocation(region, out[i])
+			}
+		}
+		if len(r.cityCache) >= 4096 {
+			clear(r.cityCache)
+		}
+		r.cityCache[ip] = out[i]
 	}
 	return out
 }
 
 func (r *Resolver) rebuild() {
 	r.prefixes = make(map[netip.Prefix]Country)
+	clear(r.cityCache)
 	r.bits4 = nil
 	r.bits6 = nil
 	defer func() { r.loaded = true; r.generation = r.geo.Generation() }()

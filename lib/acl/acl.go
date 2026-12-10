@@ -6,6 +6,7 @@ package acl
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/djylb/geomatch"
@@ -26,6 +27,11 @@ func SetGeoData(ipFile, siteFile string) {
 func GeoFiles() (ipFile, siteFile string) {
 	f := geo.Files()
 	return f.IP, f.Site
+}
+
+// GeoIPCodes returns the codes available in the active GeoIP database.
+func GeoIPCodes() ([]string, error) {
+	return geo.IPCodes("")
 }
 
 // GeoGeneration checks the geodata files and returns a number that grows
@@ -125,6 +131,24 @@ func normalize(c geomatch.Compiler, lines []string) ([]string, error) {
 // out of the result.
 func NormalizeSource(scope Scope, rules []string) ([]string, error) {
 	return normalize(sourceCompiler(scope), ruleLines(rules))
+}
+
+// ValidateSource checks that all source rules compile with the current
+// geodata and returns their canonical form for saving.
+func ValidateSource(scope Scope, rules []string) ([]string, error) {
+	c := sourceCompiler(scope)
+	lines, cities, cityErrs := splitCities(scope, ruleLines(rules), true)
+	_, err := c.Compile(lines)
+	if err := joinRuleErrors(err, ruleErrorOrNil(cityErrs)); err != nil {
+		return nil, err
+	}
+	out, err := normalize(c, lines)
+	var cityRules []string
+	for city := range cities {
+		cityRules = append(cityRules, city.rule())
+	}
+	slices.Sort(cityRules)
+	return append(out, cityRules...), err
 }
 
 // ruleLines splits rules into lines: older versions stored the lines

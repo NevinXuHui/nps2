@@ -177,12 +177,27 @@ func newEntryFlow(f *Flow) *Flow {
 // delivered by a client configuration (NoStore) it is replaced by a random one,
 // see reserveTaskPassword.
 func (s *DbUtils) NewTask(t *Tunnel) error {
-	if err := reserveTaskPassword(t, !t.NoStore); err != nil {
-		return err
+	if ClusterEnabled() && !t.NoStore {
+		t.Flow = newEntryFlow(t.Flow)
+		normalizeTask(t)
+		return s.JsonDb.ClusterSave("tasks", t)
 	}
-	t.Flow = newEntryFlow(t.Flow)
-	normalizeTask(t)
-	s.JsonDb.Tasks.Store(t.Id, t)
+	var failure error
+	WithNPCRegistration(func() {
+		if err := reserveTaskPassword(t, !t.NoStore); err != nil {
+			failure = err
+			return
+		}
+		t.Flow = newEntryFlow(t.Flow)
+		normalizeTask(t)
+		s.JsonDb.Tasks.Store(t.Id, t)
+	})
+	if failure != nil {
+		return failure
+	}
+	if ClusterEnabled() {
+		return nil
+	}
 	return logStoreError(s.JsonDb.StoreTasksToJsonFile())
 }
 
@@ -191,17 +206,31 @@ func (s *DbUtils) NewTask(t *Tunnel) error {
 // is tracked separately and released when it changes. A rejected password
 // leaves the stored task and the password index unchanged.
 func (s *DbUtils) UpdateTask(t *Tunnel) error {
-	if err := reserveTaskPassword(t, !t.NoStore); err != nil {
-		return err
+	if ClusterEnabled() && !t.NoStore {
+		normalizeTask(t)
+		return s.JsonDb.ClusterSave("tasks", t)
 	}
-	if old, ok := s.JsonDb.Tasks.Load(t.Id); ok {
-		if previous, ok := old.(*Tunnel); ok && previous != nil && previous != t {
-			t.RateLimits.adopt(&previous.RateLimits)
-			t.ControlGroup()
+	var failure error
+	WithNPCRegistration(func() {
+		if err := reserveTaskPassword(t, !t.NoStore); err != nil {
+			failure = err
+			return
 		}
+		if old, ok := s.JsonDb.Tasks.Load(t.Id); ok {
+			if previous, ok := old.(*Tunnel); ok && previous != nil && previous != t {
+				t.RateLimits.adopt(&previous.RateLimits)
+				t.ControlGroup()
+			}
+		}
+		normalizeTask(t)
+		s.JsonDb.Tasks.Store(t.Id, t)
+	})
+	if failure != nil {
+		return failure
 	}
-	normalizeTask(t)
-	s.JsonDb.Tasks.Store(t.Id, t)
+	if ClusterEnabled() {
+		return nil
+	}
 	return logStoreError(s.JsonDb.StoreTasksToJsonFile())
 }
 
@@ -313,6 +342,9 @@ func logStoreError(err error) error {
 }
 
 func (s *DbUtils) SaveGlobal(t *Glob) error {
+	if ClusterEnabled() {
+		return s.JsonDb.ClusterSave("global", t)
+	}
 	t.CompileSourceLists(acl.ScopeGlobal, "the global settings")
 	t.ApplyLimits()
 	s.JsonDb.Global = t
@@ -320,10 +352,20 @@ func (s *DbUtils) SaveGlobal(t *Glob) error {
 }
 
 func (s *DbUtils) DelTask(id int) error {
-	taskPasswordLock.Lock()
-	releaseTaskPasswordLocked(id)
-	taskPasswordLock.Unlock()
-	s.JsonDb.Tasks.Delete(id)
+	if ClusterEnabled() {
+		if o, ok := s.JsonDb.Tasks.Load(id); ok && !o.(*Tunnel).NoStore {
+			return s.JsonDb.ClusterDelete("tasks", id)
+		}
+	}
+	WithNPCRegistration(func() {
+		taskPasswordLock.Lock()
+		releaseTaskPasswordLocked(id)
+		taskPasswordLock.Unlock()
+		s.JsonDb.Tasks.Delete(id)
+	})
+	if ClusterEnabled() {
+		return nil
+	}
 	return logStoreError(s.JsonDb.StoreTasksToJsonFile())
 }
 
@@ -333,6 +375,9 @@ func (s *DbUtils) GetTaskByMd5Password(p string) (t *Tunnel) {
 	if ok {
 		if v, ok := s.JsonDb.Tasks.Load(id); ok {
 			t = v.(*Tunnel)
+			if !ClusterOwns(t.Node) {
+				return nil
+			}
 			return
 		}
 	}
@@ -341,7 +386,7 @@ func (s *DbUtils) GetTaskByMd5Password(p string) (t *Tunnel) {
 
 func (s *DbUtils) GetTaskByMd5PasswordOld(p string) (t *Tunnel) {
 	s.JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		if crypt.Md5(value.(*Tunnel).Password) == p {
+		if ClusterOwns(value.(*Tunnel).Node) && crypt.Md5(value.(*Tunnel).Password) == p {
 			t = value.(*Tunnel)
 			return false
 		}
@@ -360,11 +405,21 @@ func (s *DbUtils) GetTask(id int) (t *Tunnel, err error) {
 }
 
 func (s *DbUtils) DelHost(id int) error {
-	if v, ok := s.JsonDb.Hosts.Load(id); ok {
-		h := v.(*Host)
-		HostIndex.Remove(h.Host, id)
+	if ClusterEnabled() {
+		if o, ok := s.JsonDb.Hosts.Load(id); ok && !o.(*Host).NoStore {
+			return s.JsonDb.ClusterDelete("hosts", id)
+		}
 	}
-	s.JsonDb.Hosts.Delete(id)
+	WithNPCRegistration(func() {
+		if v, ok := s.JsonDb.Hosts.Load(id); ok {
+			h := v.(*Host)
+			HostIndex.Remove(h.Host, id)
+		}
+		s.JsonDb.Hosts.Delete(id)
+	})
+	if ClusterEnabled() {
+		return nil
+	}
 	return logStoreError(s.JsonDb.StoreHostToJsonFile())
 }
 
@@ -375,10 +430,21 @@ func (s *DbUtils) IsHostExist(h *Host) bool {
 	}
 	s.JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		if v.Location == "" {
-			v.Location = "/"
+		location := v.Location
+		if location == "" {
+			location = "/"
 		}
-		if v.Id != h.Id && v.Host == h.Host && h.Location == v.Location && (v.Scheme == "all" || v.Scheme == h.Scheme) {
+		owner, candidateOwner := v.Node, h.Node
+		if owner == "" {
+			owner = ClusterNode()
+		}
+		if candidateOwner == "" {
+			candidateOwner = ClusterNode()
+		}
+		if ClusterEnabled() && owner != candidateOwner {
+			return true
+		}
+		if v.Id != h.Id && v.Host == h.Host && h.Location == location && (v.Scheme == "all" || h.Scheme == "all" || v.Scheme == h.Scheme) {
 			exist = true
 			return false
 		}
@@ -410,22 +476,40 @@ func (s *DbUtils) IsHostModify(h *Host) bool {
 	return false
 }
 
-func (s *DbUtils) NewHost(t *Host) error {
+func normalizeHost(t *Host) {
 	if t.Location == "" {
 		t.Location = "/"
 	}
 	if t.Scheme != "all" && t.Scheme != "http" && t.Scheme != "https" {
 		t.Scheme = "all"
 	}
-	if s.IsHostExist(t) {
-		return errors.New("host has exist")
-	}
-	HostIndex.Add(t.Host, t.Id)
 	t.CertType = common.GetCertType(t.CertFile)
 	t.CertHash = crypt.FNV1a64(t.CertType, t.CertFile, t.KeyFile)
-	t.Flow = newEntryFlow(t.Flow)
-	t.CompileSourceLists(acl.ScopeUser, hostOwner(t))
-	s.JsonDb.Hosts.Store(t.Id, t)
+}
+
+func (s *DbUtils) NewHost(t *Host) error {
+	normalizeHost(t)
+	if ClusterEnabled() && !t.NoStore {
+		t.Flow = newEntryFlow(t.Flow)
+		return s.JsonDb.ClusterSave("hosts", t)
+	}
+	var failure error
+	WithNPCRegistration(func() {
+		if s.IsHostExist(t) {
+			failure = errors.New("host has exist")
+			return
+		}
+		HostIndex.Add(t.Host, t.Id)
+		t.Flow = newEntryFlow(t.Flow)
+		t.CompileSourceLists(acl.ScopeUser, hostOwner(t))
+		s.JsonDb.Hosts.Store(t.Id, t)
+	})
+	if failure != nil {
+		return failure
+	}
+	if ClusterEnabled() {
+		return nil
+	}
 	return logStoreError(s.JsonDb.StoreHostToJsonFile())
 }
 
@@ -438,10 +522,14 @@ func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, in
 	for _, key := range keys {
 		if value, ok := s.JsonDb.Hosts.Load(key); ok {
 			v := value.(*Host)
-			if search != "" && v.Id != searchId && !common.ContainsFold(v.Host, search) && !common.ContainsFold(v.Remark, search) && !common.ContainsFold(v.Client.VerifyKey, search) {
+			client := v.ClientSnapshot()
+			if client == nil {
 				continue
 			}
-			if id == 0 || v.Client.Id == id {
+			if search != "" && v.Id != searchId && !common.ContainsFold(v.Host, search) && !common.ContainsFold(v.Remark, search) && !common.ContainsFold(client.VerifyKey, search) {
+				continue
+			}
+			if id == 0 || client.Id == id {
 				cnt++
 				if start--; start < 0 {
 					if originLength == 0 {
@@ -457,6 +545,11 @@ func (s *DbUtils) GetHost(start, length int, id int, search string) ([]*Host, in
 }
 
 func (s *DbUtils) DelClient(id int) error {
+	if ClusterEnabled() {
+		if o, ok := s.JsonDb.Clients.Load(id); ok && !o.(*Client).NoStore {
+			return s.JsonDb.ClusterDelete("clients", id)
+		}
+	}
 	if v, ok := s.JsonDb.Clients.Load(id); ok {
 		c := v.(*Client)
 		if c.Id > 0 {
@@ -490,6 +583,16 @@ reset:
 		}
 		return errors.New("vkey duplicate, please reset")
 	}
+	if ClusterEnabled() && !c.NoStore {
+		if c.Id == 0 {
+			c.Id = int(s.JsonDb.GetClientId())
+		}
+		if c.Flow == nil {
+			c.Flow = new(Flow)
+		}
+		c.Flow.MarkClient()
+		return s.JsonDb.ClusterSave("clients", c)
+	}
 	if c.RateLimit == 0 {
 		c.Rate = rate.NewRate(0)
 	} else if c.Rate == nil {
@@ -504,10 +607,15 @@ reset:
 	}
 	c.Flow.MarkClient()
 	c.CompileSourceLists(acl.ScopeUser, clientOwner(c))
-	s.JsonDb.Clients.Store(c.Id, c)
-	if c.Id > 0 {
-		Blake2bVkeyIndex.Add(crypt.Blake2b(c.VerifyKey), c.Id)
+	if ClusterEnabled() && !c.NoStore {
+		return s.JsonDb.ClusterSave("clients", c)
 	}
+	WithNPCRegistration(func() {
+		s.JsonDb.Clients.Store(c.Id, c)
+		if c.Id > 0 {
+			Blake2bVkeyIndex.Add(crypt.Blake2b(c.VerifyKey), c.Id)
+		}
+	})
 	return logStoreError(s.JsonDb.StoreClientsToJsonFile())
 }
 
@@ -634,7 +742,7 @@ func (s *DbUtils) GetInfoByHost(host string, r *http.Request) (h *Host, err erro
 		}
 		v := value.(*Host)
 
-		if v.IsClose || (v.Scheme != "all" && v.Scheme != scheme) {
+		if !ClusterOwns(v.Node) || v.IsClose || (v.Scheme != "all" && v.Scheme != scheme) {
 			continue
 		}
 
@@ -714,7 +822,7 @@ func (s *DbUtils) FindCertByHost(host string) (*Host, error) {
 			continue
 		}
 		v := value.(*Host)
-		if v.IsClose || v.Scheme == "http" {
+		if !ClusterOwns(v.Node) || v.IsClose || v.Scheme == "http" {
 			continue
 		}
 		rank, ok := rankCertHost(v, host)
@@ -777,7 +885,8 @@ func rankCertHost(v *Host, host string) (certHostRank, bool) {
 func (s *DbUtils) RangeClientCertHosts(clientID int, fn func(*Host) bool) {
 	s.JsonDb.Hosts.Range(func(_, value any) bool {
 		v := value.(*Host)
-		if v.Client == nil || v.Client.Id != clientID || !v.HasCert() {
+		client := v.ClientSnapshot()
+		if !ClusterOwns(v.Node) || client == nil || client.Id != clientID || !v.HasCert() {
 			return true
 		}
 		return fn(v)

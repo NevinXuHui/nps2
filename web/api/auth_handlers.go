@@ -6,6 +6,7 @@ import (
 
 	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/crypt"
+	"github.com/djylb/nps/lib/file"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/djylb/nps/web/ui"
 )
@@ -36,6 +37,9 @@ func (a *App) bootstrapPayloadWithShellAssets(c Context, shellAssets ui.Manageme
 	nodeID := ""
 	if a != nil {
 		nodeID = a.NodeID
+	}
+	if file.ClusterEnabled() {
+		nodeID = file.ClusterNode()
 	}
 	identity := currentSessionIdentityWithResolverAndFallback(c, permissions, cfg.Web.Username)
 	authenticated := c.SessionValue("auth") == true

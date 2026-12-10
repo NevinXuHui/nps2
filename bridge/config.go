@@ -39,7 +39,7 @@ loop:
 			if client.IsConnect && !isPub {
 				file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 					v := value.(*file.Host)
-					if v.Client.Id == id {
+					if v.ClientSnapshot().Id == id {
 						strBuilder.WriteString(v.Remark + common.ConnDataSeq)
 					}
 					return true
@@ -47,7 +47,7 @@ loop:
 
 				file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 					v := value.(*file.Tunnel)
-					if _, ok := s.runList.Load(v.Id); ok && v.Client.Id == id {
+					if _, ok := s.runList.Load(v.Id); ok && v.ClientSnapshot().Id == id {
 						strBuilder.WriteString(v.Remark + common.ConnDataSeq)
 					}
 					return true
@@ -104,8 +104,13 @@ loop:
 				_ = file.GetDb().NewHost(h)
 			} else {
 				if hh.NoStore {
-					hh.Update(h)
-					if !dispatch(s.OpenHost, hh) {
+					next, refreshErr := file.GetDb().RefreshNPCHost(hh, h)
+					if refreshErr != nil {
+						fail = true
+						_ = c.WriteAddFail()
+						break loop
+					}
+					if !dispatch(s.OpenHost, next) {
 						logs.Warn("Open host %s of client %d timed out", hh.Host, client.Id)
 						fail = true
 						_ = c.WriteAddFail()
@@ -218,14 +223,14 @@ loop:
 					}
 				} else if tt.NoStore {
 					tl.Id = tt.Id
-					if err := file.GetDb().ReserveTaskPassword(tl); err != nil {
+					next, err := file.GetDb().RefreshNPCTask(tt, tl)
+					if err != nil {
 						logs.Warn("Update task %s of client %d error: %v", tl.Remark, client.Id, err)
 						fail = true
 						_ = c.WriteAddFail()
 						break loop
 					}
-					tt.Update(tl)
-					if !dispatch(s.OpenTask, tt) {
+					if !dispatch(s.OpenTask, next) {
 						logs.Warn("Open task %s of client %d timed out", tt.Remark, client.Id)
 						fail = true
 						_ = c.WriteAddFail()

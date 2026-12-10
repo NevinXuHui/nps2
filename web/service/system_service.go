@@ -64,8 +64,9 @@ type SystemService interface {
 // GeoDataStatus describes the geodata files of the access lists.
 type GeoDataStatus struct {
 	// Version is the release the files come from, "" when unknown.
-	Version string
-	Files   []GeoFileStatus
+	Version     string
+	CityVersion string
+	Files       []GeoFileStatus
 }
 
 // GeoFileStatus describes one geodata file.
@@ -125,8 +126,8 @@ func (DefaultSystemService) UpdateServer() (string, error) {
 
 func (DefaultSystemService) GeoDataStatus() GeoDataStatus {
 	ipPath, sitePath := acl.GeoFiles()
-	st := GeoDataStatus{Version: install.GeoDataVersion(ipPath)}
-	for _, f := range install.GeoFiles(ipPath, sitePath) {
+	st := GeoDataStatus{Version: install.GeoDataVersion(ipPath), CityVersion: install.CityDataVersion(ipPath)}
+	for _, f := range append(install.GeoFiles(ipPath, sitePath), install.GeoCityFiles(ipPath)...) {
 		fs := GeoFileStatus{Name: f.Name, Path: f.Path}
 		if fi, err := os.Stat(f.Path); err == nil {
 			fs.Exists = true
@@ -147,7 +148,7 @@ func (s DefaultSystemService) UpdateGeoData() (GeoDataStatus, error) {
 	}
 	defer geoUpdating.Store(false)
 	ipPath, sitePath := acl.GeoFiles()
-	res, err := install.UpdateGeoData(ipPath, sitePath)
+	res, err := install.UpdateAllGeoData(ipPath, sitePath)
 	if res != nil && len(res.Updated) > 0 {
 		file.GetDb().RefreshAccessLists()
 	}

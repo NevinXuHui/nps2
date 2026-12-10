@@ -38,6 +38,19 @@
     name = '{{.name}}:'.replace(/\s*/g, "")
     $('#langtag').attr('langtag', 'page-list' + name.replace(/:.*/, "")).next().text(name.split(":")[1])
 
+    // Configuration disable and node application state take priority over waiting.
+    function tunnelRuntimeText(row) {
+        if (!row.Status) return '已禁用';
+        if (row.ApplyState === 'pending') return '待所属节点应用';
+        if (row.ApplyState === 'failed' || (!row.RunStatus && row.ApplyError)) return '应用失败：' + (row.ApplyError || '资源未启动');
+        if (row.WaitingClient && !row.RunStatus) return '等待客户端上线';
+        return '';
+    }
+    function tunnelRuntimeBadge(row) {
+        var text = tunnelRuntimeText(row);
+        return text ? '<span class="badge badge-warning">' + $('<div>').text(text).html() + '</span>' : '';
+    }
+
     /*bootstrap table*/
     function uploadLimitValue(row) {
         var limit = Number(row.UploadLimit) || 0;
@@ -103,7 +116,7 @@
                 + '<b langtag="word-compress"></b>: <span langtag="word-' + row.Client.Cnf.Compress + '"></span>&emsp;'
                 + proxyprotocol
                 + '<b langtag="word-ishttp"></b>: <span langtag="word-' + row.IsHttp + '"></span>&emsp;<br/><br>'
-            var tmp = resourceDetailSection('section-limits', usage)
+            var tmp = '<p>运行状态：' + npsLiveValue('RunStatus', tunnelRuntimeBadge(row) || (row.RunStatus ? '运行中' : '已关闭')) + '</p>' + resourceDetailSection('section-limits', usage)
                 + resourceDetailSection('section-transport', transport)
             var access = row.Mode != "secret" && row.Mode != "p2p" ? accessListDetail(row) : ''
             if (row.Mode != "mixProxy") {
@@ -150,6 +163,16 @@
         },
         // 表格的列
         columns: [
+ {{if .cluster_enabled}}
+ {field:'Node',title:'所属节点',formatter:function(value){return $('<span>').text(value||'').prop('outerHTML');}},
+
+ {field:'ApplyState',title:'节点应用状态',formatter:function(value,row){
+  var text=tunnelRuntimeText(row)||'已应用';
+  return $('<span>').text(text+' · v'+row.Revision+' / '+(row.AppliedRevision||0)).prop('outerHTML');
+ }},
+
+ {{end}}
+
             {field: '_selected', checkbox: true, switchable: false, clickToSelect: false},
 
             {
@@ -489,6 +512,8 @@
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
+                    var status = tunnelRuntimeBadge(row);
+                    if (status) return status;
                     if (value) {
                         if (row.Mode && row.Mode == "tcp") {
                             return '<a href="' + 'http://{{.ip}}:' + row.Port + '" target="_blank"><span class="badge badge-primary" langtag="word-open"></span></a>'
@@ -548,3 +573,5 @@
     initListLive('tunnel', '{{.web_base_url}}');
     initListBatch('tunnel', '{{.web_base_url}}');
 </script>
+
+ {{if .cluster_enabled}}<script>$(function(){initClusterStateLive('tunnel','{{.web_base_url}}');});</script>{{end}}

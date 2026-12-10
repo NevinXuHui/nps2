@@ -217,6 +217,9 @@ type Config struct {
 }
 
 type Client struct {
+	Node            string              `json:",omitempty"`
+	Revision        int64               `json:",omitempty"`
+	Nodes           []ClusterNodeStatus `json:",omitempty"`
 	Cnf             *Config
 	Id              int        // id
 	VerifyKey       string     // verify key
@@ -321,7 +324,8 @@ func (s *Client) CutConn()      { s.Rate.Group().Release() }
 func (s *Client) HasTunnel(t *Tunnel) (tt *Tunnel, exist bool) {
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Client.Id == s.Id && ((v.Port == t.Port && t.Port != 0) || (v.Password == t.Password && t.Password != "")) {
+		client := v.ClientSnapshot()
+		if ClusterOwns(v.Node) && client != nil && client.Id == s.Id && ((v.Port == t.Port && t.Port != 0) || (v.Password == t.Password && t.Password != "")) {
 			exist = true
 			tt = v
 			return false
@@ -334,7 +338,7 @@ func (s *Client) HasTunnel(t *Tunnel) (tt *Tunnel, exist bool) {
 func (s *Client) GetTunnelNum() (num int) {
 	GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 		v := value.(*Tunnel)
-		if v.Client.Id == s.Id {
+		if client := v.ClientSnapshot(); client != nil && client.Id == s.Id {
 			num++
 		}
 		return true
@@ -342,7 +346,7 @@ func (s *Client) GetTunnelNum() (num int) {
 
 	GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		if v.Client.Id == s.Id {
+		if client := v.ClientSnapshot(); client != nil && client.Id == s.Id {
 			num++
 		}
 		return true
@@ -353,7 +357,8 @@ func (s *Client) GetTunnelNum() (num int) {
 func (s *Client) HasHost(h *Host) (hh *Host, exist bool) {
 	GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 		v := value.(*Host)
-		if v.Client.Id == s.Id && v.Host == h.Host && h.Location == v.Location {
+		client := v.ClientSnapshot()
+		if ClusterOwns(v.Node) && client != nil && client.Id == s.Id && v.Host == h.Host && h.Location == v.Location {
 			exist = true
 			hh = v
 			return false
@@ -380,25 +385,30 @@ func (s *Client) EnsureWebPassword() {
 }
 
 type Tunnel struct {
+	Node            string `json:",omitempty"`
+	Revision        int64  `json:",omitempty"`
+	AppliedRevision int64  `json:",omitempty"`
+	ApplyError      string `json:",omitempty"`
 	RateLimits
-	MaxConn      int // concurrent connections; zero means unlimited
-	Id           int
-	Port         int
-	ServerIp     string
-	Mode         string
-	Status       bool
-	RunStatus    bool
-	Client       *Client
-	Ports        string
-	Flow         *Flow
-	NowConn      int32
-	Password     string
-	Remark       string
-	TargetAddr   string
-	TargetType   string
-	DestAclMode  int    // 0=off, 1=whitelist, 2=blacklist
-	DestAclRules string // one rule per line
-	destAcl      *acl.Dest
+	MaxConn       int // concurrent connections; zero means unlimited
+	Id            int
+	Port          int
+	ServerIp      string
+	Mode          string
+	Status        bool
+	RunStatus     bool
+	WaitingClient bool `json:",omitempty"`
+	Client        *Client
+	Ports         string
+	Flow          *Flow
+	NowConn       int32
+	Password      string
+	Remark        string
+	TargetAddr    string
+	TargetType    string
+	DestAclMode   int    // 0=off, 1=whitelist, 2=blacklist
+	DestAclRules  string // one rule per line
+	destAcl       *acl.Dest
 	SourceLists
 	NoStore      bool
 	IsHttp       bool
@@ -492,7 +502,7 @@ func NewTunnelByHost(host *Host, port int) *Tunnel {
 		Mode:         "tcp",
 		Status:       !host.IsClose,
 		RunStatus:    !host.IsClose,
-		Client:       host.Client,
+		Client:       host.ClientSnapshot(),
 		Flow:         host.Flow,
 		NoStore:      true,
 		Target:       host.Target,
@@ -503,6 +513,13 @@ func NewTunnelByHost(host *Host, port int) *Tunnel {
 	return t
 }
 
+// ClientSnapshot captures a replaceable client reference under the resource lock.
+func (t *Tunnel) ClientSnapshot() *Client {
+	t.RLock()
+	defer t.RUnlock()
+	return t.Client
+}
+
 // Clone returns a copy of t that can be edited and then stored with
 // UpdateTask without touching t until the update is accepted. Flow and the
 // health state are copied; Client, Target and the account settings are shared
@@ -511,34 +528,39 @@ func NewTunnelByHost(host *Host, port int) *Tunnel {
 func (t *Tunnel) Clone() *Tunnel {
 	t.RLock()
 	c := &Tunnel{
-		RateLimits:   t.RateLimits.copyConfig(),
-		MaxConn:      t.MaxConn,
-		Id:           t.Id,
-		Port:         t.Port,
-		ServerIp:     t.ServerIp,
-		Mode:         t.Mode,
-		Status:       t.Status,
-		RunStatus:    t.RunStatus,
-		Client:       t.Client,
-		Ports:        t.Ports,
-		NowConn:      atomic.LoadInt32(&t.NowConn),
-		Password:     t.Password,
-		Remark:       t.Remark,
-		TargetAddr:   t.TargetAddr,
-		TargetType:   t.TargetType,
-		DestAclMode:  t.DestAclMode,
-		DestAclRules: t.DestAclRules,
-		destAcl:      t.destAcl,
-		NoStore:      t.NoStore,
-		IsHttp:       t.IsHttp,
-		HttpProxy:    t.HttpProxy,
-		Socks5Proxy:  t.Socks5Proxy,
-		LocalPath:    t.LocalPath,
-		StripPre:     t.StripPre,
-		ReadOnly:     t.ReadOnly,
-		Target:       t.Target,
-		UserAuth:     t.UserAuth,
-		MultiAccount: t.MultiAccount,
+		Node:            t.Node,
+		Revision:        t.Revision,
+		AppliedRevision: t.AppliedRevision,
+		ApplyError:      t.ApplyError,
+		RateLimits:      t.RateLimits.copyConfig(),
+		MaxConn:         t.MaxConn,
+		Id:              t.Id,
+		Port:            t.Port,
+		ServerIp:        t.ServerIp,
+		Mode:            t.Mode,
+		Status:          t.Status,
+		RunStatus:       t.RunStatus,
+		WaitingClient:   t.WaitingClient,
+		Client:          t.Client,
+		Ports:           t.Ports,
+		NowConn:         atomic.LoadInt32(&t.NowConn),
+		Password:        t.Password,
+		Remark:          t.Remark,
+		TargetAddr:      t.TargetAddr,
+		TargetType:      t.TargetType,
+		DestAclMode:     t.DestAclMode,
+		DestAclRules:    t.DestAclRules,
+		destAcl:         t.destAcl,
+		NoStore:         t.NoStore,
+		IsHttp:          t.IsHttp,
+		HttpProxy:       t.HttpProxy,
+		Socks5Proxy:     t.Socks5Proxy,
+		LocalPath:       t.LocalPath,
+		StripPre:        t.StripPre,
+		ReadOnly:        t.ReadOnly,
+		Target:          t.Target,
+		UserAuth:        t.UserAuth,
+		MultiAccount:    t.MultiAccount,
 	}
 	c.CopySourceLists(&t.SourceLists)
 	flow := t.Flow
@@ -592,7 +614,12 @@ func (t *Tunnel) Update(other *Tunnel) {
 
 // ControlGroup is a tunnel's leaf under its client, shared across accepted edits.
 func (t *Tunnel) ControlGroup() *byterate.Group {
-	g := t.RateLimiter().Group(t.Client.ControlGroup())
+	return t.ControlGroupForClient(t.ClientSnapshot())
+}
+
+// ControlGroupForClient uses the same client captured for authentication and forwarding.
+func (t *Tunnel) ControlGroupForClient(client *Client) *byterate.Group {
+	g := t.RateLimiter().Group(client.ControlGroup())
 	t.RLock()
 	g.SetMaxConns(int64(t.MaxConn))
 	t.RUnlock()
@@ -628,6 +655,10 @@ type Health struct {
 }
 
 type Host struct {
+	Node            string `json:",omitempty"`
+	Revision        int64  `json:",omitempty"`
+	AppliedRevision int64  `json:",omitempty"`
+	ApplyError      string `json:",omitempty"`
 	RateLimits
 	Id               int
 	Host             string // host
@@ -663,6 +694,13 @@ type Host struct {
 	sync.RWMutex
 }
 
+// ClientSnapshot captures a replaceable client reference under the resource lock.
+func (s *Host) ClientSnapshot() *Client {
+	s.RLock()
+	defer s.RUnlock()
+	return s.Client
+}
+
 // HasCert reports whether the entry has a certificate configured.
 func (s *Host) HasCert() bool {
 	return s.CertFile != "" && s.KeyFile != ""
@@ -692,8 +730,13 @@ func (s *Host) Update(h *Host) {
 }
 
 // ControlGroup is a domain's leaf under its client; byte controls share it.
-func (s *Host) ControlGroup() *byterate.Group { return s.RateLimiter().Group(s.Client.ControlGroup()) }
-func (s *Host) CurrentConnections() int32     { return s.RateLimits.connectionCount() }
+func (s *Host) ControlGroup() *byterate.Group { return s.ControlGroupForClient(s.ClientSnapshot()) }
+
+// ControlGroupForClient keeps admission attached to the request client.
+func (s *Host) ControlGroupForClient(client *Client) *byterate.Group {
+	return s.RateLimiter().Group(client.ControlGroup())
+}
+func (s *Host) CurrentConnections() int32 { return s.RateLimits.connectionCount() }
 
 type Target struct {
 	TargetStr     string
@@ -791,6 +834,8 @@ func GetAccountMap(multiAccount *MultiAccount) map[string]string {
 }
 
 type Glob struct {
+	Node     string `json:",omitempty"`
+	Revision int64  `json:",omitempty"`
 	SourceLists
 	MaxConn int // total concurrent forwarded connections; zero means unlimited
 	// RateLimit limits all forwarded traffic together, in KB/s; 0 means

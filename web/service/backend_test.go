@@ -304,3 +304,5 @@ func TestDefaultAuthServiceRegisterUserUsesInjectedRepository(t *testing.T) {
 		t.Fatalf("RegisterUser() = %+v, want client id 73", result)
 	}
 }
+
+func (stubRepository) SetHostClosed(int, bool) error { return nil }

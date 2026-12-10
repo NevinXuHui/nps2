@@ -51,9 +51,10 @@ func (s *TunnelModeServer) handleSocks5Request(c net.Conn) {
 }
 
 func (s *TunnelModeServer) handleSocks5Connect(c net.Conn, dst socks5.Addr) {
+	client := s.clientSnapshot()
 	targetAddr := dst.String()
 	if s.Task != nil && s.Task.Mode == "mixProxy" && s.Task.DestAclMode != file.AclOff && !s.Task.AllowsDestination(targetAddr) {
-		logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s", s.Task.Client.Id, s.Task.Id, common.ExtractHost(targetAddr))
+		logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s", client.Id, s.Task.Id, common.ExtractHost(targetAddr))
 		_ = socks5.WriteReply(c, socks5.ReplyNotAllowed, socks5.Addr{})
 		_ = c.Close()
 		return
@@ -62,9 +63,9 @@ func (s *TunnelModeServer) handleSocks5Connect(c net.Conn, dst socks5.Addr) {
 	// clientConn wraps c only, which every path below closes or relays.
 	//noinspection GoResourceLeak
 	clientConn := conn.NewConn(c)
-	target, link, isLocal, err := s.openClientLink(clientConn, s.Task.Client, targetAddr, common.ConnTCP, s.Task.Target.LocalProxy, s.Task)
+	target, link, isLocal, err := s.openClientLink(clientConn, client, targetAddr, common.ConnTCP, s.Task.Target.LocalProxy, s.Task)
 	if err != nil {
-		logs.Warn("open socks5 connect tunnel failed: client=%d task=%d dest=%s err=%v", s.Task.Client.Id, s.Task.Id, targetAddr, err)
+		logs.Warn("open socks5 connect tunnel failed: client=%d task=%d dest=%s err=%v", client.Id, s.Task.Id, targetAddr, err)
 		rep := socks5.ReplyGeneralFailure
 		if errors.Is(err, errProxyAccessDenied) {
 			rep = socks5.ReplyNotAllowed
@@ -84,10 +85,11 @@ func (s *TunnelModeServer) handleSocks5Connect(c net.Conn, dst socks5.Addr) {
 		_ = c.Close()
 		return
 	}
-	s.pipeClientConn(target, clientConn, link, s.Task.Client, []*file.Flow{s.Task.Flow, s.Task.Client.Flow}, 0, nil, s.Task, isLocal, common.ConnTCP)
+	s.pipeClientConn(target, clientConn, link, client, []*file.Flow{s.Task.Flow, client.Flow}, 0, nil, s.Task, isLocal, common.ConnTCP)
 }
 
 func (s *TunnelModeServer) handleSocks5Associate(c net.Conn, dst socks5.Addr) {
+	client := s.clientSnapshot()
 	if tcpConn, ok := c.(*net.TCPConn); ok {
 		_ = tcpConn.SetKeepAliveConfig(net.KeepAliveConfig{
 			Enable:   true,
@@ -106,9 +108,9 @@ func (s *TunnelModeServer) handleSocks5Associate(c net.Conn, dst socks5.Addr) {
 	}
 
 	clientIP := common.NormalizeIP(common.ParseIPFromAddr(c.RemoteAddr().String()))
-	session, err := s.socks5UDP.newSession(c, int(dst.Port))
+	session, err := s.socks5UDP.newSession(c, int(dst.Port), client)
 	if err != nil {
-		logs.Warn("open socks5 udp associate tunnel failed: client=%d task=%d err=%v", s.Task.Client.Id, s.Task.Id, err)
+		logs.Warn("open socks5 udp associate tunnel failed: client=%d task=%d err=%v", client.Id, s.Task.Id, err)
 		_ = socks5.WriteReply(c, socks5.ReplyGeneralFailure, socks5.Addr{})
 		return
 	}
@@ -156,7 +158,7 @@ func (s *TunnelModeServer) SocksAuth(c net.Conn) error {
 		return err
 	}
 
-	user, passwd := socks5ClientCredentials(s.Task)
+	user, passwd := clientCredentials(s.clientSnapshot())
 	valid := common.CheckAuthWithAccountMap(
 		username,
 		password,
@@ -175,11 +177,13 @@ func (s *TunnelModeServer) SocksAuth(c net.Conn) error {
 }
 
 func ProcessMix(c *conn.Conn, s *TunnelModeServer) error {
+	client := s.clientSnapshot()
+	s = &TunnelModeServer{BaseServer: s.BaseServer, client: client, socks5UDP: s.socks5UDP}
 	// the source lists apply before any handshake, so that denied
 	// addresses cannot try the proxy credentials
-	if SourceDenied(c.RemoteAddr(), s.Task.Client, &s.Task.SourceLists, taskName(s.Task)) {
+	if SourceDenied(c.RemoteAddr(), client, &s.Task.SourceLists, taskName(s.Task)) {
 		_ = c.Close()
-		return errProxyAccessDenied
+		return errProxySourceDenied
 	}
 	httpEnabled, socksEnabled := effectiveMixProxyFlags(s.Task)
 
@@ -195,7 +199,7 @@ func ProcessMix(c *conn.Conn, s *TunnelModeServer) error {
 	if header[0] != socks5.Version5 {
 		if looksLikeHTTPProxyRequest(header[:]) {
 			if !httpEnabled {
-				logs.Warn("http proxy is disable, client %d request from: %v", s.Task.Client.Id, c.RemoteAddr())
+				logs.Warn("http proxy is disable, client %d request from: %v", client.Id, c.RemoteAddr())
 				_ = c.Close()
 				return errors.New("http proxy is disabled")
 			}
@@ -214,7 +218,7 @@ func ProcessMix(c *conn.Conn, s *TunnelModeServer) error {
 	}
 
 	if !socksEnabled {
-		logs.Warn("socks5 proxy is disable, client %d request from: %v", s.Task.Client.Id, c.RemoteAddr())
+		logs.Warn("socks5 proxy is disable, client %d request from: %v", client.Id, c.RemoteAddr())
 		_ = c.Close()
 		return errors.New("socks5 proxy is disabled")
 	}
@@ -241,7 +245,7 @@ func ProcessMix(c *conn.Conn, s *TunnelModeServer) error {
 // also for clients that offer no method or only unknown ones, and a client
 // that offers username/password alone has any credentials accepted.
 func (s *TunnelModeServer) negotiateSocks5Method(c net.Conn, methods []socks5.Method) error {
-	if socks5NeedsAuth(s.Task) {
+	if socks5NeedsAuthForClient(s.Task, s.clientSnapshot()) {
 		if !slices.Contains(methods, socks5.MethodUserPass) {
 			_ = socks5.WriteMethod(c, socks5.MethodNoAcceptable)
 			return socks5.ErrNoAcceptableMethod
@@ -284,16 +288,24 @@ func socks5NeedsAuth(task *file.Tunnel) bool {
 	if task == nil {
 		return false
 	}
-	user, passwd := socks5ClientCredentials(task)
+	return socks5NeedsAuthForClient(task, task.ClientSnapshot())
+}
+
+func socks5NeedsAuthForClient(task *file.Tunnel, client *file.Client) bool {
+	user, passwd := clientCredentials(client)
 	return common.NeedsAuth(user, passwd,
 		file.GetAccountMap(task.MultiAccount), file.GetAccountMap(task.UserAuth))
 }
 
 func socks5ClientCredentials(task *file.Tunnel) (user, passwd string) {
-	if task.Client == nil || task.Client.Cnf == nil {
+	return clientCredentials(task.ClientSnapshot())
+}
+
+func clientCredentials(client *file.Client) (user, passwd string) {
+	if client == nil || client.Cnf == nil {
 		return "", ""
 	}
-	return task.Client.Cnf.U, task.Client.Cnf.P
+	return client.Cnf.U, client.Cnf.P
 }
 
 func looksLikeHTTPProxyRequest(prefix []byte) bool {

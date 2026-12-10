@@ -8,11 +8,24 @@ import (
 	"github.com/djylb/nps/lib/file"
 )
 
+func taskRunning(t *file.Tunnel) bool {
+	t.RLock()
+	defer t.RUnlock()
+	return t.RunStatus
+}
+
+func clientConnected(c *file.Client) bool {
+	c.RLock()
+	defer c.RUnlock()
+	return c.IsConnect
+}
+
 func GetTunnel(start, length int, typeVal string, clientId int, search string, sortField string, order string) ([]*file.Tunnel, int) {
 	allList := make([]*file.Tunnel, 0) //store all Tunnel
 	list := make([]*file.Tunnel, 0)
 	originLength := length
 	var cnt int
+	taskClients := make(map[*file.Tunnel]*file.Client)
 
 	keys := file.GetMapKeys(&file.GetDb().JsonDb.Tasks, false, "", "")
 
@@ -20,13 +33,18 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 	for _, key := range keys {
 		if value, ok := file.GetDb().JsonDb.Tasks.Load(key); ok {
 			v, ok := value.(*file.Tunnel)
-			if !ok || v == nil || v.Client == nil || v.Target == nil {
+			if !ok || v == nil || v.Target == nil {
 				continue
 			}
-			if (typeVal != "" && v.Mode != typeVal || (clientId != 0 && v.Client.Id != clientId)) || (typeVal == "" && clientId != v.Client.Id) {
+			client := v.ClientSnapshot()
+			if client == nil {
+				continue
+			}
+			if (typeVal != "" && v.Mode != typeVal || (clientId != 0 && client.Id != clientId)) || (typeVal == "" && clientId != client.Id) {
 				continue
 			}
 			allList = append(allList, v)
+			taskClients[v] = client
 		}
 	}
 
@@ -46,9 +64,9 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 	case "Client.Id":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.Id < allList[j].Client.Id })
+			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].Id < taskClients[allList[j]].Id })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.Id > allList[j].Client.Id })
+			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].Id > taskClients[allList[j]].Id })
 		}
 
 	case "Remark":
@@ -60,9 +78,9 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 	case "Client.VerifyKey":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.VerifyKey < allList[j].Client.VerifyKey })
+			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].VerifyKey < taskClients[allList[j]].VerifyKey })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.VerifyKey > allList[j].Client.VerifyKey })
+			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].VerifyKey > taskClients[allList[j]].VerifyKey })
 		}
 
 	case "Target.TargetStr":
@@ -195,16 +213,20 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 	case "RunStatus":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].RunStatus && !allList[j].RunStatus })
+			sort.SliceStable(allList, func(i, j int) bool { return taskRunning(allList[i]) && !taskRunning(allList[j]) })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return !allList[i].RunStatus && allList[j].RunStatus })
+			sort.SliceStable(allList, func(i, j int) bool { return !taskRunning(allList[i]) && taskRunning(allList[j]) })
 		}
 
 	case "Client.IsConnect":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.IsConnect && !allList[j].Client.IsConnect })
+			sort.SliceStable(allList, func(i, j int) bool {
+				return clientConnected(taskClients[allList[i]]) && !clientConnected(taskClients[allList[j]])
+			})
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return !allList[i].Client.IsConnect && allList[j].Client.IsConnect })
+			sort.SliceStable(allList, func(i, j int) bool {
+				return !clientConnected(taskClients[allList[i]]) && clientConnected(taskClients[allList[j]])
+			})
 		}
 	}
 
@@ -223,16 +245,19 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 		cnt++
 
-		if _, ok := Bridge.Client.Load(v.Client.Id); ok {
-			v.Client.IsConnect = true
+		client := taskClients[v]
+		client.Lock()
+		if _, ok := Bridge.Client.Load(client.Id); ok {
+			client.IsConnect = true
 		} else {
-			v.Client.IsConnect = false
+			client.IsConnect = false
 		}
+		client.Unlock()
 
-		if _, ok := RunList.Load(v.Id); ok {
-			v.RunStatus = true
-		} else {
-			v.RunStatus = false
+		if file.ClusterOwns(v.Node) {
+			v.Lock()
+			_, v.RunStatus = RunList.Load(v.Id)
+			v.Unlock()
 		}
 
 		if start--; start < 0 {
@@ -251,6 +276,10 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 func GetHostList(start, length, clientId int, search, sortField, order string) (list []*file.Host, cnt int) {
 	// all the matching hosts are sorted before a page is taken
 	list, cnt = file.GetDb().GetHost(0, 0, clientId, search)
+	hostClients := make(map[*file.Host]*file.Client, len(list))
+	for _, host := range list {
+		hostClients[host] = host.ClientSnapshot()
+	}
 	defer func() { list = page(list, start, length) }()
 	fv := flowSnapshots(list, func(h *file.Host) *file.Flow { return h.Flow })
 
@@ -268,9 +297,9 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 
 	case "Client.Id":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.Id < list[j].Client.Id })
+			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].Id < hostClients[list[j]].Id })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.Id > list[j].Client.Id })
+			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].Id > hostClients[list[j]].Id })
 		}
 
 	case "Remark":
@@ -282,9 +311,9 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 
 	case "Client.VerifyKey":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.VerifyKey < list[j].Client.VerifyKey })
+			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].VerifyKey < hostClients[list[j]].VerifyKey })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.VerifyKey > list[j].Client.VerifyKey })
+			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].VerifyKey > hostClients[list[j]].VerifyKey })
 		}
 
 	case "Host":
@@ -459,9 +488,13 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 
 	case "Client.IsConnect":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.IsConnect && !list[j].Client.IsConnect })
+			sort.SliceStable(list, func(i, j int) bool {
+				return clientConnected(hostClients[list[i]]) && !clientConnected(hostClients[list[j]])
+			})
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].Client.IsConnect && list[j].Client.IsConnect })
+			sort.SliceStable(list, func(i, j int) bool {
+				return !clientConnected(hostClients[list[i]]) && clientConnected(hostClients[list[j]])
+			})
 		}
 	}
 

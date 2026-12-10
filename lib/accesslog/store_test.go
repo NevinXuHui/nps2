@@ -114,3 +114,47 @@ func TestDisabledAndRetentionValidation(t *testing.T) {
 		t.Fatal("accepted invalid retention")
 	}
 }
+
+func TestClientSetFilterPaginationAndIntersection(t *testing.T) {
+	s := testStore(t)
+	for _, id := range []int{1, 2, 3, 2} {
+		Start(Record{ClientID: id}).Finish(nil)
+	}
+	for _, tc := range []struct {
+		name         string
+		filter       Filter
+		total, count int
+	}{
+		{"unrestricted", Filter{}, 4, 4},
+		{"set pagination", Filter{ClientIDs: []int{2, 3}, Limit: 1, Offset: 1}, 3, 1},
+		{"intersection", Filter{ClientIDs: []int{2, 3}, ClientID: 2}, 2, 2},
+		{"conflicting", Filter{ClientIDs: []int{2, 3}, ClientID: 1}, 0, 0},
+		{"empty set", Filter{ClientIDs: []int{}}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := s.Query(context.Background(), tc.filter)
+			if err != nil || got.Total != tc.total || len(got.Rows) != tc.count {
+				t.Fatalf("query total=%d rows=%d err=%v", got.Total, len(got.Rows), err)
+			}
+			for _, r := range got.Rows {
+				if tc.filter.ClientIDs != nil && r.ClientID != 2 && r.ClientID != 3 {
+					t.Fatalf("unexpected client %d", r.ClientID)
+				}
+			}
+		})
+	}
+}
+func TestSQLClientSetFilter(t *testing.T) {
+	where, args := sqlFilter(Filter{ClientIDs: []int{2, 3}, ClientID: 2})
+	if !strings.Contains(where, "client_id IN (?,?)") || !strings.Contains(where, "client_id=?") || len(args) != 3 {
+		t.Fatalf("intersection where=%s args=%v", where, args)
+	}
+	where, args = sqlFilter(Filter{ClientIDs: []int{}})
+	if !strings.Contains(where, "1=0") || len(args) != 0 {
+		t.Fatalf("empty set where=%s args=%v", where, args)
+	}
+	where, args = sqlFilter(Filter{})
+	if strings.Contains(where, " IN ") || strings.Contains(where, "1=0") || len(args) != 0 {
+		t.Fatalf("unrestricted where=%s args=%v", where, args)
+	}
+}

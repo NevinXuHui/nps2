@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -54,17 +55,20 @@ type HostListInput struct {
 }
 
 type TunnelMutation struct {
+	MutationResult
 	ID       int
 	ClientID int
 	Mode     string
 }
 
 type HostMutation struct {
+	MutationResult
 	ID       int
 	ClientID int
 }
 
 type AddTunnelInput struct {
+	Node           string
 	ClientID       int
 	Port           int
 	ServerIP       string
@@ -93,36 +97,38 @@ type AddTunnelInput struct {
 }
 
 type EditTunnelInput struct {
-	ID             int
-	ClientID       int
-	Port           int
-	ServerIP       string
-	Mode           string
-	TargetType     string
-	Target         string
-	ProxyProtocol  int
-	Auth           string
-	Remark         string
-	Password       string
-	LocalPath      string
-	StripPre       string
-	DestACLMode    int
-	DestACLRules   string
-	Access         AccessListInput
-	MaxConn        int
-	UploadLimit    int // KB/s; zero means unlimited
-	DownloadLimit  int // KB/s; zero means unlimited
-	FlowLimit      int64
-	TimeLimit      string
-	IsAdmin        bool
-	AllowUserLocal bool
-	LocalProxy     bool
-	EnableHTTP     bool
-	EnableSocks5   bool
-	ResetFlow      bool
+	ExpectedRevision int64
+	ID               int
+	ClientID         int
+	Port             int
+	ServerIP         string
+	Mode             string
+	TargetType       string
+	Target           string
+	ProxyProtocol    int
+	Auth             string
+	Remark           string
+	Password         string
+	LocalPath        string
+	StripPre         string
+	DestACLMode      int
+	DestACLRules     string
+	Access           AccessListInput
+	MaxConn          int
+	UploadLimit      int // KB/s; zero means unlimited
+	DownloadLimit    int // KB/s; zero means unlimited
+	FlowLimit        int64
+	TimeLimit        string
+	IsAdmin          bool
+	AllowUserLocal   bool
+	LocalProxy       bool
+	EnableHTTP       bool
+	EnableSocks5     bool
+	ResetFlow        bool
 }
 
 type AddHostInput struct {
+	Node           string
 	ClientID       int
 	Host           string
 	Target         string
@@ -156,38 +162,39 @@ type AddHostInput struct {
 }
 
 type EditHostInput struct {
-	ID             int
-	ClientID       int
-	Host           string
-	Target         string
-	ProxyProtocol  int
-	Auth           string
-	Header         string
-	RespHeader     string
-	HostChange     string
-	Remark         string
-	Location       string
-	PathRewrite    string
-	RedirectURL    string
-	Access         AccessListInput
-	UploadLimit    int // KB/s; zero means unlimited
-	DownloadLimit  int // KB/s; zero means unlimited
-	FlowLimit      int64
-	TimeLimit      string
-	Scheme         string
-	KeyFile        string
-	CertFile       string
-	IsAdmin        bool
-	AllowUserLocal bool
-	LocalProxy     bool
-	ResetFlow      bool
-	HTTPSJustProxy bool
-	TLSOffload     bool
-	AutoSSL        bool
-	AutoHTTPS      bool
-	AutoCORS       bool
-	CompatMode     bool
-	TargetIsHTTPS  bool
+	ExpectedRevision int64
+	ID               int
+	ClientID         int
+	Host             string
+	Target           string
+	ProxyProtocol    int
+	Auth             string
+	Header           string
+	RespHeader       string
+	HostChange       string
+	Remark           string
+	Location         string
+	PathRewrite      string
+	RedirectURL      string
+	Access           AccessListInput
+	UploadLimit      int // KB/s; zero means unlimited
+	DownloadLimit    int // KB/s; zero means unlimited
+	FlowLimit        int64
+	TimeLimit        string
+	Scheme           string
+	KeyFile          string
+	CertFile         string
+	IsAdmin          bool
+	AllowUserLocal   bool
+	LocalProxy       bool
+	ResetFlow        bool
+	HTTPSJustProxy   bool
+	TLSOffload       bool
+	AutoSSL          bool
+	AutoHTTPS        bool
+	AutoCORS         bool
+	CompatMode       bool
+	TargetIsHTTPS    bool
 }
 
 func (s DefaultIndexService) DashboardData(force bool) map[string]interface{} {
@@ -207,8 +214,13 @@ func (s DefaultIndexService) AddTunnel(input AddTunnelInput) (TunnelMutation, er
 	if err != nil {
 		return TunnelMutation{}, err
 	}
+	node, err := newResourceNode(input.Node)
+	if err != nil {
+		return TunnelMutation{}, err
+	}
 	id := s.repo().NextTunnelID()
 	tunnel := &file.Tunnel{
+		Node:       node,
 		Port:       input.Port,
 		ServerIp:   input.ServerIP,
 		Mode:       input.Mode,
@@ -258,11 +270,13 @@ func (s DefaultIndexService) AddTunnel(input AddTunnelInput) (TunnelMutation, er
 	if err := s.repo().CreateTunnel(tunnel); err != nil {
 		return TunnelMutation{}, err
 	}
-	if err := s.runtime().AddTunnel(tunnel); err != nil {
-		_ = s.repo().DeleteTunnelRecord(tunnel.Id)
-		return TunnelMutation{}, normalizeRuntimeError(err)
-	}
+	if !file.ClusterEnabled() {
+		if err := s.runtime().AddTunnel(tunnel); err != nil {
+			_ = s.repo().DeleteTunnelRecord(tunnel.Id)
+			return TunnelMutation{}, normalizeRuntimeError(err)
+		}
 
+	}
 	return TunnelMutation{ID: tunnel.Id, ClientID: input.ClientID, Mode: tunnel.Mode}, nil
 }
 
@@ -287,8 +301,14 @@ func (s DefaultIndexService) EditTunnel(input EditTunnelInput) (TunnelMutation, 
 	if err != nil {
 		return TunnelMutation{}, ErrTunnelNotFound
 	}
+	if err := checkClusterRevision(input.ExpectedRevision, stored.Revision); err != nil {
+		return TunnelMutation{}, err
+	}
 	// Edit a copy so that a rejected save leaves the stored task untouched.
-	tunnel := stored.Clone()
+	tunnel := stored
+	if !file.ClusterEnabled() {
+		tunnel = stored.Clone()
+	}
 
 	client, err := s.editTargetClient(tunnel.Client, input.ClientID)
 	if err != nil {
@@ -301,6 +321,7 @@ func (s DefaultIndexService) EditTunnel(input EditTunnelInput) (TunnelMutation, 
 		desiredMode = tunnel.Mode
 	}
 	probe := &file.Tunnel{
+		Node:        tunnel.Node,
 		Port:        input.Port,
 		Mode:        desiredMode,
 		HttpProxy:   input.EnableHTTP,
@@ -342,12 +363,21 @@ func (s DefaultIndexService) EditTunnel(input EditTunnelInput) (TunnelMutation, 
 	tunnel.SetMaxConn(input.MaxConn)
 	tunnel.SetRateLimits(input.UploadLimit, input.DownloadLimit)
 	tunnel.Flow.SetLimits(input.FlowLimit, common.GetTimeNoErrByStr(input.TimeLimit))
-	if input.ResetFlow {
+	if input.ResetFlow && !file.ClusterEnabled() {
 		tunnel.Flow.ResetTraffic()
 	}
 
 	if err := s.repo().SaveTunnel(tunnel); err != nil {
 		return TunnelMutation{}, err
+	}
+	if file.ClusterEnabled() {
+		result := TunnelMutation{ID: tunnel.Id, ClientID: client.Id, Mode: tunnel.Mode, MutationResult: committedMutation(tunnel.Revision)}
+		if input.ResetFlow {
+			id, err := queueResourceCommand(tunnel.Node, "reset_flow", "tasks", tunnel.Id)
+			result.MutationResult, err = result.MutationResult.withCommand(id, err)
+			return result, err
+		}
+		return result, nil
 	}
 	if err := s.runtime().StopTunnel(tunnel.Id); err != nil && !isTaskNotRunning(err) {
 		return TunnelMutation{}, err
@@ -404,6 +434,15 @@ func (s DefaultIndexService) StartTunnel(id int, mode string) error {
 }
 
 func (s DefaultIndexService) ClearTunnel(id int, mode string) error {
+	if file.ClusterEnabled() && strings.TrimSpace(mode) == "flow" {
+		value, err := s.repo().GetTunnel(id)
+		if err != nil {
+			return err
+		}
+		_, err = queueResourceCommand(value.Node, "reset_flow", "tasks", id)
+		return err
+	}
+
 	if strings.TrimSpace(mode) == "max_conn" {
 		tunnel, err := s.GetTunnel(id)
 		if err != nil {
@@ -443,37 +482,42 @@ func (s DefaultIndexService) GetHost(id int) (*file.Host, error) {
 }
 
 func (s DefaultIndexService) DeleteHost(id int) error {
-	s.runtime().RemoveHostCache(id)
+	if !file.ClusterEnabled() {
+		s.runtime().RemoveHostCache(id)
+	}
 	return s.repo().DeleteHostRecord(id)
 }
 
 func (s DefaultIndexService) StartHost(id int, mode string) error {
-	s.runtime().RemoveHostCache(id)
+	if !file.ClusterEnabled() {
+		s.runtime().RemoveHostCache(id)
+	}
 	if mode != "" {
 		return changeHostStatus(id, mode, "start")
 	}
-	host, err := s.repo().GetHost(id)
-	if err != nil {
-		return ErrHostNotFound
-	}
-	host.IsClose = false
-	return s.repo().SaveHost(host, "")
+	return s.repo().SetHostClosed(id, false)
 }
 
 func (s DefaultIndexService) StopHost(id int, mode string) error {
-	s.runtime().RemoveHostCache(id)
+	if !file.ClusterEnabled() {
+		s.runtime().RemoveHostCache(id)
+	}
 	if mode != "" {
 		return changeHostStatus(id, mode, "stop")
 	}
-	host, err := s.repo().GetHost(id)
-	if err != nil {
-		return ErrHostNotFound
-	}
-	host.IsClose = true
-	return s.repo().SaveHost(host, "")
+	return s.repo().SetHostClosed(id, true)
 }
 
 func (s DefaultIndexService) ClearHost(id int, mode string) error {
+	if file.ClusterEnabled() && strings.TrimSpace(mode) == "flow" {
+		value, err := s.repo().GetHost(id)
+		if err != nil {
+			return err
+		}
+		_, err = queueResourceCommand(value.Node, "reset_flow", "hosts", id)
+		return err
+	}
+
 	if mode = strings.TrimSpace(mode); mode == "upload_limit" || mode == "download_limit" {
 		host, err := s.GetHost(id)
 		if err != nil {
@@ -486,7 +530,9 @@ func (s DefaultIndexService) ClearHost(id int, mode string) error {
 		}
 		return s.repo().SaveHost(host, "")
 	}
-	s.runtime().RemoveHostCache(id)
+	if !file.ClusterEnabled() {
+		s.runtime().RemoveHostCache(id)
+	}
 	if strings.TrimSpace(mode) == "" {
 		return ErrModeRequired
 	}
@@ -498,8 +544,13 @@ func (s DefaultIndexService) AddHost(input AddHostInput) (HostMutation, error) {
 	if err != nil {
 		return HostMutation{}, err
 	}
+	node, err := newResourceNode(input.Node)
+	if err != nil {
+		return HostMutation{}, err
+	}
 	id := s.repo().NextHostID()
 	host := &file.Host{
+		Node: node,
 		Id:   id,
 		Host: input.Host,
 		Target: &file.Target{
@@ -560,17 +611,22 @@ func (s DefaultIndexService) EditHost(input EditHostInput) (HostMutation, error)
 	if err != nil {
 		return HostMutation{}, err
 	}
-	s.runtime().RemoveHostCache(input.ID)
+	if !file.ClusterEnabled() {
+		s.runtime().RemoveHostCache(input.ID)
+	}
 
 	host, err := s.repo().GetHost(input.ID)
 	if err != nil {
 		return HostMutation{}, ErrHostNotFound
 	}
 
+	if err := checkClusterRevision(input.ExpectedRevision, host.Revision); err != nil {
+		return HostMutation{}, err
+	}
 	oldHost := host.Host
 	scheme := normalizeScheme(input.Scheme)
 	if host.Host != input.Host || host.Location != input.Location || host.Scheme != scheme {
-		tmpHost := &file.Host{Id: host.Id, Host: input.Host, Location: input.Location, Scheme: scheme}
+		tmpHost := &file.Host{Node: host.Node, Id: host.Id, Host: input.Host, Location: input.Location, Scheme: scheme}
 		if s.repo().HostExists(tmpHost) {
 			return HostMutation{}, ErrHostExists
 		}
@@ -609,7 +665,7 @@ func (s DefaultIndexService) EditHost(input EditHostInput) (HostMutation, error)
 	host.CertFile = input.CertFile
 	host.SetRateLimits(input.UploadLimit, input.DownloadLimit)
 	host.Flow.SetLimits(input.FlowLimit, common.GetTimeNoErrByStr(input.TimeLimit))
-	if input.ResetFlow {
+	if input.ResetFlow && !file.ClusterEnabled() {
 		host.Flow.ResetTraffic()
 	}
 	host.AutoHttps = input.AutoHTTPS
@@ -624,9 +680,19 @@ func (s DefaultIndexService) EditHost(input EditHostInput) (HostMutation, error)
 		return HostMutation{}, err
 	}
 
-	host.ControlGroup() // Move live slots together with their new owner.
-
-	return HostMutation{ID: host.Id, ClientID: client.Id}, nil
+	if !file.ClusterEnabled() {
+		host.ControlGroup()
+	} // Move live slots after persistence.
+	result := HostMutation{ID: host.Id, ClientID: client.Id}
+	if file.ClusterEnabled() {
+		result.MutationResult = committedMutation(host.Revision)
+		if input.ResetFlow {
+			id, err := queueResourceCommand(host.Node, "reset_flow", "hosts", host.Id)
+			result.MutationResult, err = result.MutationResult.withCommand(id, err)
+			return result, err
+		}
+	}
+	return result, nil
 }
 
 func sanitizeBridgeTarget(target string, isAdmin bool, fallback string) string {
@@ -692,6 +758,15 @@ func (s DefaultIndexService) runtime() Runtime {
 }
 
 func (s DefaultIndexService) resolveTunnelPort(tunnel *file.Tunnel) (int, error) {
+	if file.ClusterEnabled() && !file.ClusterOwns(tunnel.Node) {
+		if tunnel.Port <= 0 && tunnel.Mode != "p2p" && tunnel.Mode != "secret" {
+			return 0, errors.New("an explicit port is required for another node")
+		}
+		if tunnel.Port < 0 || tunnel.Port > 65535 {
+			return 0, ErrPortUnavailable
+		}
+		return tunnel.Port, nil
+	}
 	if tunnel.Port <= 0 {
 		tunnel.Port = s.runtime().GenerateTunnelPort(tunnel)
 	}

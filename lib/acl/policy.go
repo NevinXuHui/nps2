@@ -3,6 +3,7 @@ package acl
 import (
 	"errors"
 	"net"
+	"net/netip"
 
 	"github.com/djylb/geomatch"
 )
@@ -28,8 +29,9 @@ func NormalizePriority(p int) int {
 // Source is the compiled source access policy of one level. A nil Source
 // allows every address.
 type Source struct {
-	black, white *geomatch.Live
-	priority     geomatch.Priority
+	black, white             *geomatch.Live
+	blackCities, whiteCities map[cityKey]bool
+	priority                 geomatch.Priority
 }
 
 // CompileSource compiles the source lists of a level. Rules that cannot be
@@ -42,7 +44,10 @@ func CompileSource(scope Scope, priority int, black, white []string) (*Source, e
 	c := sourceCompiler(scope)
 	s := &Source{priority: geomatch.Priority(NormalizePriority(priority))}
 	var errs []error
-	black, white = ruleLines(black), ruleLines(white)
+	black, blackCities, blackErrs := splitCities(scope, ruleLines(black), false)
+	white, whiteCities, whiteErrs := splitCities(scope, ruleLines(white), false)
+	s.blackCities, s.whiteCities = blackCities, whiteCities
+	errs = append(errs, ruleErrorOrNil(blackErrs), ruleErrorOrNil(whiteErrs))
 	if len(black) > 0 {
 		l, err := geomatch.NewLive(c, black)
 		s.black = l
@@ -130,6 +135,9 @@ func Allows(addr net.Addr, global, client, tunnel *Source) bool {
 	if global == nil && client == nil && tunnel == nil {
 		return true
 	}
+	if hasCities(global, client, tunnel) {
+		return Decide(addr, nil, global, client, tunnel).Allowed
+	}
 	return levels(nil, global, client, tunnel).AllowsNetAddr(addr)
 }
 
@@ -138,24 +146,37 @@ func AllowsString(addr string, global, client, tunnel *Source) bool {
 	if global == nil && client == nil && tunnel == nil {
 		return true
 	}
+	if hasCities(global, client, tunnel) {
+		return DecideString(addr, nil, global, client, tunnel).Allowed
+	}
 	return levels(nil, global, client, tunnel).Allows(addr)
 }
 
 // Decide is Allows with the level and rule that decided. names name the
 // global, client and tunnel levels for the decision's text.
-func Decide(addr net.Addr, names []string, global, client, tunnel *Source) geomatch.Decision {
+func Decide(addr net.Addr, names []string, global, client, tunnel *Source) SourceDecision {
 	if global == nil && client == nil && tunnel == nil {
-		return geomatch.Decision{Allowed: true, Level: -1}
+		return SourceDecision{Decision: geomatch.Decision{Allowed: true, Level: -1}}
 	}
-	return levels(names, global, client, tunnel).DecideNetAddr(addr)
+	if hasCities(global, client, tunnel) {
+		if addr == nil || addr.Network() == "unix" {
+			return DecideString("", names, global, client, tunnel)
+		}
+		return DecideString(addr.String(), names, global, client, tunnel)
+	}
+	return SourceDecision{Decision: levels(names, global, client, tunnel).DecideNetAddr(addr)}
 }
 
 // DecideString is Decide for an address given as text, such as host:port.
-func DecideString(addr string, names []string, global, client, tunnel *Source) geomatch.Decision {
+func DecideString(addr string, names []string, global, client, tunnel *Source) SourceDecision {
 	if global == nil && client == nil && tunnel == nil {
-		return geomatch.Decision{Allowed: true, Level: -1}
+		return SourceDecision{Decision: geomatch.Decision{Allowed: true, Level: -1}}
 	}
-	return levels(names, global, client, tunnel).Decide(addr)
+	if hasCities(global, client, tunnel) {
+		ip, _ := netip.ParseAddr(geomatch.HostOf(addr))
+		return decideCities(addr, &cityLookup{ip: ip}, names, global, client, tunnel)
+	}
+	return SourceDecision{Decision: levels(names, global, client, tunnel).Decide(addr)}
 }
 
 // levels builds the global, client and tunnel policies in order, each named

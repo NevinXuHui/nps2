@@ -40,14 +40,14 @@ func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn, client *Client, node 
 			// the target is unhealthy: take it out of the rotation
 			file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 				v := value.(*file.Tunnel)
-				if v.Client.Id == id && v.Mode == "tcp" && v.Target.HasTarget(info) {
+				if v.ClientSnapshot().Id == id && v.Mode == "tcp" && v.Target.HasTarget(info) {
 					markTargetDown(v.Target, &v.Health, info)
 				}
 				return true
 			})
 			file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 				v := value.(*file.Host)
-				if v.Client.Id == id && v.Target.HasTarget(info) {
+				if v.ClientSnapshot().Id == id && v.Target.HasTarget(info) {
 					markTargetDown(v.Target, &v.Health, info)
 				}
 				return true
@@ -56,14 +56,14 @@ func (s *Bridge) GetHealthFromClient(id int, c *conn.Conn, client *Client, node 
 			// the target is healthy again: put it back into the rotation
 			file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
 				v := value.(*file.Tunnel)
-				if v.Client.Id == id && v.Mode == "tcp" {
+				if v.ClientSnapshot().Id == id && v.Mode == "tcp" {
 					markTargetUp(v.Target, &v.Health, info)
 				}
 				return true
 			})
 			file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
 				v := value.(*file.Host)
-				if v.Client.Id == id {
+				if v.ClientSnapshot().Id == id {
 					markTargetUp(v.Target, &v.Health, info)
 				}
 				return true

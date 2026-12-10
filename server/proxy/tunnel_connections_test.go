@@ -89,7 +89,7 @@ func TestUDPTunnelRejectionReleasesClientSlot(t *testing.T) {
 		server := NewUdpModeServer(&localDialBridge{}, task, false)
 		ctx, cancel := context.WithCancel(context.Background())
 		session := &entry{ctx: ctx, cancel: cancel, ch: make(chan packet)}
-		server.clientWorker(&net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234}, session)
+		server.clientWorker(&net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 1234}, session, task.ClientSnapshot())
 		wantClient := int32(1)
 		if flowFailure {
 			wantClient = 0

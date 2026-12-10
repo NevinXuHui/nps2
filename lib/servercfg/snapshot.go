@@ -371,14 +371,14 @@ func buildSnapshot(values map[string]any) *Snapshot {
 	}
 
 	cfg.Runtime = RuntimeConfig{
-		ClientHistoryLimit: r.intDefault(5, "client_history_limit"),
+		ClientHistoryLimit: r.intDefault(-1, "client_history_limit"),
 		PublicVKey:         r.stringValue("public_vkey"),
 		DisconnectTimeout:  r.intDefault(30, "disconnect_timeout"),
 		FlowStoreInterval:  r.intDefault(0, "flow_store_interval"),
 	}
 
-	if cfg.Runtime.ClientHistoryLimit < 0 {
-		cfg.Runtime.ClientHistoryLimit = 5
+	if cfg.Runtime.ClientHistoryLimit < -1 {
+		cfg.Runtime.ClientHistoryLimit = -1
 	}
 
 	cfg.Network.BridgeIP = r.stringDefault(r.stringDefault("0.0.0.0", "bridge_tcp_ip"), "bridge_ip")

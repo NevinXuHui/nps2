@@ -56,7 +56,7 @@ func TestVirtualClientManagementAndRemoteGuards(t *testing.T) {
 	if _, err := svc.Get(-1); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Edit(EditClientInput{ID: -1, IsAdmin: true, VKey: "virtual-key", Remark: "updated", RateLimit: 128, MaxConn: 5}); err != nil {
+	if _, err := svc.Edit(EditClientInput{ID: -1, IsAdmin: true, VKey: "virtual-key", Remark: "updated", RateLimit: 128, MaxConn: 5}); err != nil {
 		t.Fatal(err)
 	}
 	if client.Remark != "updated" || client.MaxConn != 5 || client.RateLimit != 128 || repo.updatedIndex != 0 {

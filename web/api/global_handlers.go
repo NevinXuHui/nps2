@@ -2,12 +2,14 @@ package api
 
 import (
 	"errors"
+	"github.com/djylb/nps/lib/file"
 
 	webservice "github.com/djylb/nps/web/service"
 )
 
 func (a *App) SaveGlobal(c Context) {
 	if err := a.Services.Globals.Save(webservice.SaveGlobalInput{
+		ExpectedRevision: requestExpectedRevision(c),
 		Access: webservice.AccessListInput{
 			Priority: requestIntValue(c, "globalIpListPriority"),
 			Black:    requestString(c, "globalBlackIpList"),
@@ -16,6 +18,10 @@ func (a *App) SaveGlobal(c Context) {
 		RateLimit: requestIntValue(c, "globalRateLimit"),
 		MaxConn:   requestIntValue(c, "globalMaxConn"),
 	}); err != nil {
+		if file.ClusterEnabled() {
+			respondClusterMutationError(c, err)
+			return
+		}
 		ajax(c, err.Error(), 0)
 		return
 	}

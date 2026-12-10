@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sync"
@@ -14,7 +15,11 @@ import (
 	"github.com/djylb/nps/lib/logs"
 )
 
-var errProxyAccessDenied = errors.New("proxy access denied")
+var (
+	errProxyAccessDenied      = errors.New("proxy access denied")
+	errProxySourceDenied      = fmt.Errorf("source access denied: %w", errProxyAccessDenied)
+	errProxyDestinationDenied = fmt.Errorf("destination access denied: %w", errProxyAccessDenied)
+)
 
 // ErrServerClosed is returned by Bind and Start once the server was closed.
 var ErrServerClosed = errors.New("server closed")
@@ -153,13 +158,13 @@ func (s *BaseServer) DealClient(c *conn.Conn, client *file.Client, addr string,
 
 func (s *BaseServer) openClientLink(c *conn.Conn, client *file.Client, addr, tp string, localProxy bool, task *file.Tunnel) (net.Conn, *conn.Link, bool, error) {
 	if SourceDenied(c.RemoteAddr(), client, taskLists(task), taskName(task)) {
-		return nil, nil, false, errProxyAccessDenied
+		return nil, nil, false, errProxySourceDenied
 	}
 	if task != nil && task.Mode == "mixProxy" && task.DestAclMode != file.AclOff {
 		if !task.AllowsDestination(addr) {
 			logs.Warn("mixProxy dest acl deny: client=%d task=%d dest=%s",
 				client.Id, task.Id, common.ExtractHost(addr))
-			return nil, nil, false, errProxyAccessDenied
+			return nil, nil, false, errProxyDestinationDenied
 		}
 	}
 	isLocal := s.AllowLocalProxy && localProxy || client.Id < 0
