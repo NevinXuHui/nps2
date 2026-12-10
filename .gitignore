@@ -3,6 +3,9 @@ nps
 npc
 *.exe
 .vscode/
+.serena/
+.spec-workflow/
+dist/
 *.tar.gz
 *.json
 *.tmp
