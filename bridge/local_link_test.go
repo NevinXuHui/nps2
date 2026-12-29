@@ -41,7 +41,7 @@ func TestLocalLinkWithoutNPCMembership(t *testing.T) {
 			udp.WriteTo(buffer[:n], addr)
 		}
 	}()
-	b := NewTunnel(&sync.Map{}, 30)
+	b := NewTunnel(useTestDb(t), &sync.Map{}, Options{CoreEntry: stubEntry{}, DisconnectTime: 30})
 	for _, network := range []string{"tcp", "udp"} {
 		addr := tcp.Addr().String()
 		if network == "udp" {
@@ -50,7 +50,7 @@ func TestLocalLinkWithoutNPCMembership(t *testing.T) {
 		for _, id := range []int{1, -1} {
 			t.Run(network+map[bool]string{true: "-explicit-local", false: "-virtual"}[id > 0], func(t *testing.T) {
 				link := conn.NewLink(network, addr, false, false, "127.0.0.1:1234", id > 0)
-				target, err := b.SendLinkInfo(id, link, nil)
+				target, err := b.openLink(id, link, 0)
 				if err != nil {
 					t.Fatalf("local target rejected without NPC membership: %v", err)
 				}
@@ -69,7 +69,7 @@ func TestLocalLinkWithoutNPCMembership(t *testing.T) {
 			})
 		}
 		remote := conn.NewLink(network, addr, false, false, "127.0.0.1:1234", false)
-		target, err := b.SendLinkInfo(1, remote, nil)
+		target, err := b.openLink(1, remote, 0)
 		if err == nil {
 			target.Close()
 			t.Fatal("NPC-dependent target bypassed offline check")

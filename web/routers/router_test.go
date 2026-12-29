@@ -21,19 +21,20 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/index"
 	"github.com/djylb/nps/lib/instancekey"
 	"github.com/djylb/nps/lib/ipreg"
+	"github.com/djylb/nps/lib/model"
 	"github.com/djylb/nps/lib/rate"
+	"github.com/djylb/nps/lib/runenv"
 	"github.com/djylb/nps/lib/servercfg"
-	"github.com/djylb/nps/web/controllers"
 	"github.com/djylb/nps/web/framework"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/gin-gonic/gin"
@@ -41,11 +42,12 @@ import (
 )
 
 func TestDirectPageRenderAndPageAPI(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -59,9 +61,11 @@ func TestDirectPageRenderAndPageAPI(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	pageResp := httptest.NewRecorder()
 	pageReq := httptest.NewRequest(http.MethodGet, "/login/index", nil)
@@ -345,11 +349,12 @@ func TestAPIInputMiddlewareSupportsJSON(t *testing.T) {
 }
 
 func TestWebBaseURLPrefix(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -363,9 +368,11 @@ func TestWebBaseURLPrefix(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	prefixedResp := httptest.NewRecorder()
 	prefixedReq := httptest.NewRequest(http.MethodGet, "/nps/login/index", nil)
@@ -446,11 +453,12 @@ func TestWebBaseURLPrefix(t *testing.T) {
 }
 
 func TestInvalidSessionCookieFallsBackToFreshSession(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -463,9 +471,11 @@ func TestInvalidSessionCookieFallsBackToFreshSession(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	resp := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/login/index", nil)
@@ -484,11 +494,12 @@ func TestInvalidSessionCookieFallsBackToFreshSession(t *testing.T) {
 }
 
 func TestBlankAdminCredentialsAutoLogin(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -501,9 +512,11 @@ func TestBlankAdminCredentialsAutoLogin(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	loginResp := httptest.NewRecorder()
 	loginReq := httptest.NewRequest(http.MethodGet, "/login/index", nil)
@@ -528,11 +541,12 @@ func TestBlankAdminCredentialsAutoLogin(t *testing.T) {
 }
 
 func TestLoginVerifyRejectsOversizedChunkedBody(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -546,9 +560,11 @@ func TestLoginVerifyRejectsOversizedChunkedBody(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	body := "username=admin&password=" + strings.Repeat("x", 128)
 	req := httptest.NewRequest(http.MethodPost, "/login/verify", io.NopCloser(strings.NewReader(body)))
@@ -564,11 +580,12 @@ func TestLoginVerifyRejectsOversizedChunkedBody(t *testing.T) {
 }
 
 func TestCloseUnknownPathWithoutResponseWhenEnabled(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -582,24 +599,23 @@ func TestCloseUnknownPathWithoutResponseWhenEnabled(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	ts := httptest.NewServer(Init())
+	ts := httptest.NewServer(mustInit(t, db))
 	defer ts.Close()
 
 	addr := strings.TrimPrefix(ts.URL, "http://")
-	conn, err := net.Dial("tcp", addr)
+	rawConn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("Dial() error = %v", err)
 	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	defer func() { _ = rawConn.Close() }()
+	if err := rawConn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatalf("SetDeadline() error = %v", err)
 	}
-	if _, err := fmt.Fprintf(conn, "GET /definitely-missing HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", addr); err != nil {
+	if _, err := fmt.Fprintf(rawConn, "GET /definitely-missing HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", addr); err != nil {
 		t.Fatalf("write raw request error = %v", err)
 	}
-	raw, err := io.ReadAll(conn)
+	raw, err := io.ReadAll(rawConn)
 	if err != nil {
 		t.Fatalf("ReadAll() error = %v", err)
 	}
@@ -626,13 +642,13 @@ func TestCloseUnknownPathWithoutResponseWhenEnabled(t *testing.T) {
 
 func TestBootstrapPagesReflectPermissions(t *testing.T) {
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
-	resetTestDB(t)
+	db := resetTestDB(t)
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
 		"web_username=admin",
 		"web_password=secret",
@@ -646,9 +662,11 @@ func TestBootstrapPagesReflectPermissions(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	anonymousResp := httptest.NewRecorder()
 	anonymousReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/bootstrap", nil)
@@ -787,11 +805,12 @@ func TestBootstrapPagesReflectPermissions(t *testing.T) {
 }
 
 func TestAuthPageControllerAliases(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -806,9 +825,11 @@ func TestAuthPageControllerAliases(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	loginRenderResp := httptest.NewRecorder()
 	loginRenderReq := httptest.NewRequest(http.MethodGet, "/auth/render/login", nil)
@@ -889,11 +910,12 @@ func TestAuthPageControllerAliases(t *testing.T) {
 }
 
 func TestPageCatalogRespectsFeatureFlags(t *testing.T) {
+	db := resetTestDB(t)
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
@@ -908,9 +930,11 @@ func TestPageCatalogRespectsFeatureFlags(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	registerPageResp := httptest.NewRecorder()
 	registerPageReq := httptest.NewRequest(http.MethodGet, "/login/register", nil)
@@ -940,14 +964,14 @@ func TestPageCatalogRespectsFeatureFlags(t *testing.T) {
 
 func TestAuthorizationBoundariesForMultiClientUser(t *testing.T) {
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
 	defer func() {
-		common.ConfPath = oldConfPath
+		runenv.ConfPath = oldConfPath
 	}()
 
-	resetTestDB(t)
-	controllers.RemoveAllLoginBan()
+	db := resetTestDB(t)
+	webservice.SharedLoginPolicy().RemoveAllBans()
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
 		"web_username=admin",
 		"web_password=secret",
@@ -961,19 +985,21 @@ func TestAuthorizationBoundariesForMultiClientUser(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	operatorA := createTestClient(t, 101, "operator", "op-secret")
-	operatorB := createTestClient(t, 102, "operator-b", "op-secret-b")
-	outsider := createTestClient(t, 103, "outsider", "other-secret")
-	createTestTunnel(t, 201, operatorA, 19081)
-	createTestTunnel(t, 202, operatorB, 19082)
-	createTestTunnel(t, 203, outsider, 19083)
-	createTestHost(t, 301, operatorA, "a.example.test")
-	createTestHost(t, 303, operatorB, "c.example.test")
-	createTestHost(t, 302, outsider, "b.example.test")
+	operatorA := createTestClient(t, db, 101, "operator", "op-secret")
+	operatorB := createTestClient(t, db, 102, "operator-b", "op-secret-b")
+	outsider := createTestClient(t, db, 103, "outsider", "other-secret")
+	createTestTunnel(t, db, 201, operatorA, 19081)
+	createTestTunnel(t, db, 202, operatorB, 19082)
+	createTestTunnel(t, db, 203, outsider, 19083)
+	createTestHost(t, db, 301, operatorA, "a.example.test")
+	createTestHost(t, db, 303, operatorB, "c.example.test")
+	createTestHost(t, db, 302, outsider, "b.example.test")
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cookies := sessionCookiesFromIdentity(t, servercfg.Current(), (&webservice.SessionIdentity{
 		Version:       webservice.SessionIdentityVersion,
 		Authenticated: true,
@@ -1121,80 +1147,64 @@ func testRepoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(callerFile), "..", ".."))
 }
 
-func resetTestDB(t *testing.T) string {
+func resetTestDB(t *testing.T) *file.DbUtils {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "conf"), 0o755); err != nil {
 		t.Fatalf("create temp conf dir: %v", err)
 	}
-	// Run the lazy default initialization first so it cannot replace the
-	// temporary database installed below.
-	_ = file.GetDb()
-	oldDb := file.Db
-	oldHostIndex := file.HostIndex
-	oldVkeyIndex := file.Blake2bVkeyIndex
-	oldTaskPasswordIndex := file.TaskPasswordIndex
-	file.Db = &file.DbUtils{JsonDb: file.NewJsonDb(root)}
-	file.Db.JsonDb.Global = &file.Glob{}
-	file.HostIndex = index.NewDomainIndex()
-	file.Blake2bVkeyIndex = index.NewStringIDIndex()
-	file.TaskPasswordIndex = index.NewStringIDIndex()
-	t.Cleanup(func() {
-		file.Db = oldDb
-		file.HostIndex = oldHostIndex
-		file.Blake2bVkeyIndex = oldVkeyIndex
-		file.TaskPasswordIndex = oldTaskPasswordIndex
-	})
-	return root
+	db := file.New(root)
+	db.JsonDb.Global = &model.Glob{}
+	return db
 }
 
-func createTestClient(t *testing.T, id int, username, password string) *file.Client {
+func createTestClient(t *testing.T, db *file.DbUtils, id int, username, password string) *model.Client {
 	t.Helper()
-	client := &file.Client{
+	client := &model.Client{
 		Id:          id,
 		Status:      true,
 		VerifyKey:   fmt.Sprintf("vk-%d", id),
-		Cnf:         &file.Config{},
+		Cnf:         &model.Config{},
 		WebUserName: username,
 		WebPassword: password,
-		Flow:        &file.Flow{},
+		Flow:        &model.Flow{},
 	}
-	if err := file.GetDb().NewClient(client); err != nil {
+	if err := db.NewClient(client); err != nil {
 		t.Fatalf("NewClient(%d) error = %v", id, err)
 	}
 	return client
 }
 
-func createTestTunnel(t *testing.T, id int, client *file.Client, port int) *file.Tunnel {
+func createTestTunnel(t *testing.T, db *file.DbUtils, id int, client *model.Client, port int) *model.Tunnel {
 	t.Helper()
-	tunnel := &file.Tunnel{
+	tunnel := &model.Tunnel{
 		Id:         id,
 		Port:       port,
 		Mode:       "tcp",
 		Status:     true,
 		Client:     client,
-		TargetType: common.ConnTCP,
-		Target: &file.Target{
+		TargetType: conn.LinkTCP,
+		Target: &model.Target{
 			TargetStr: "127.0.0.1:80",
 		},
 	}
-	if err := file.GetDb().NewTask(tunnel); err != nil {
+	if err := db.NewTask(tunnel); err != nil {
 		t.Fatalf("NewTask(%d) error = %v", id, err)
 	}
 	return tunnel
 }
 
-func createTestHost(t *testing.T, id int, client *file.Client, host string) *file.Host {
+func createTestHost(t *testing.T, db *file.DbUtils, id int, client *model.Client, host string) *model.Host {
 	t.Helper()
-	record := &file.Host{
+	record := &model.Host{
 		Id:     id,
 		Host:   host,
 		Client: client,
-		Target: &file.Target{
+		Target: &model.Target{
 			TargetStr: "127.0.0.1:80",
 		},
 	}
-	if err := file.GetDb().NewHost(record); err != nil {
+	if err := db.NewHost(record); err != nil {
 		t.Fatalf("NewHost(%d) error = %v", id, err)
 	}
 	return record
@@ -1251,7 +1261,7 @@ func sessionCookiesFromIdentity(t *testing.T, cfg *servercfg.Snapshot, identity 
 	session.Values[webservice.SessionIdentityKey] = encoded
 	if len(identity.ClientIDs) > 0 {
 		session.Values["clientId"] = identity.ClientIDs[0]
-		session.Values["clientIds"] = strings.Trim(strings.Replace(fmt.Sprint(identity.ClientIDs), " ", ",", -1), "[]")
+		session.Values["clientIds"] = strings.Trim(strings.ReplaceAll(fmt.Sprint(identity.ClientIDs), " ", ","), "[]")
 	}
 	if err := session.Save(req, resp); err != nil {
 		t.Fatalf("session.Save() error = %v", err)
@@ -1358,9 +1368,9 @@ func deriveTestSessionKeys(t *testing.T, cfg *servercfg.Snapshot) ([]byte, []byt
 
 func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
-	defer func() { common.ConfPath = oldConfPath }()
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
+	defer func() { runenv.ConfPath = oldConfPath }()
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
 		"web_username=admin",
 		"web_password=secret",
@@ -1370,14 +1380,16 @@ func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 	if err := servercfg.Load(configPath); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	resetTestDB(t)
+	db := resetTestDB(t)
 	ipreg.Reset()
 	t.Cleanup(ipreg.Reset)
-	client := createTestClient(t, 9, "", "")
+	client := createTestClient(t, db, 9, "", "")
 	client.RegisterKey = "reg-key-9"
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	pageResp := httptest.NewRecorder()
 	handler.ServeHTTP(pageResp, httptest.NewRequest(http.MethodGet, "/ip/register?key=prefilled", nil))
@@ -1398,9 +1410,9 @@ func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 		t.Fatalf("POST /ip/register with the registration key = %s", ok.Body.String())
 	}
 
-	g := new(file.Glob)
+	g := new(model.Glob)
 	g.SetSourceLists(acl.DenyFirst, []string{"192.0.2.0/24"}, nil, acl.ScopeGlobal, "global")
-	file.Db.JsonDb.Global = g
+	db.JsonDb.Global = g
 	for _, path := range []string{"/login/index", "/ip/register", "/static/css/style.css"} {
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
@@ -1426,7 +1438,10 @@ func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 	if err := servercfg.Load(configPath); err != nil {
 		t.Fatal(err)
 	}
-	webHandler := Init()
+	webHandler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	login := httptest.NewRecorder()
 	webHandler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/login/index", nil))
 	if login.Code != http.StatusOK {
@@ -1438,7 +1453,7 @@ func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 		t.Errorf("unauthenticated dashboard returned %d with location %q", protected.Code, protected.Header().Get("Location"))
 	}
 	standalone := httptest.NewRecorder()
-	InitIPRegister().ServeHTTP(standalone, httptest.NewRequest(http.MethodGet, "/ip/register", nil))
+	InitIPRegister(db, testIdentity(), nil).ServeHTTP(standalone, httptest.NewRequest(http.MethodGet, "/ip/register", nil))
 	if standalone.Code != http.StatusForbidden {
 		t.Errorf("standalone IP registration returned %d, want 403", standalone.Code)
 	}
@@ -1446,9 +1461,9 @@ func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 
 func TestIPRegisterPathsWithBaseURLAndStandalone(t *testing.T) {
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
-	defer func() { common.ConfPath = oldConfPath }()
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
+	defer func() { runenv.ConfPath = oldConfPath }()
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
 		"web_username=admin",
 		"web_password=secret",
@@ -1459,12 +1474,14 @@ func TestIPRegisterPathsWithBaseURLAndStandalone(t *testing.T) {
 	if err := servercfg.Load(configPath); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	resetTestDB(t)
+	db := resetTestDB(t)
 	ipreg.Reset()
 	t.Cleanup(ipreg.Reset)
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	login := httptest.NewRecorder()
 	handler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/nps/login/index", nil))
@@ -1482,7 +1499,7 @@ func TestIPRegisterPathsWithBaseURLAndStandalone(t *testing.T) {
 		t.Fatalf("POST /nps/ip/register with the public key = %s", reg.Body.String())
 	}
 
-	standalone := InitIPRegister()
+	standalone := InitIPRegister(db, testIdentity(), nil)
 	for _, path := range []string{"/", "/ip/register"} {
 		resp := httptest.NewRecorder()
 		standalone.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
@@ -1507,18 +1524,20 @@ func TestIPRegisterPathsWithBaseURLAndStandalone(t *testing.T) {
 
 func TestGlobalTrafficAndRateLimit(t *testing.T) {
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
-	defer func() { common.ConfPath = oldConfPath }()
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
+	defer func() { runenv.ConfPath = oldConfPath }()
 	configPath := writeTestConfig(t, "nps.conf", "web_username=admin\nweb_password=secret\nweb_base_url=\nopen_captcha=false\n")
 	if err := servercfg.Load(configPath); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	resetTestDB(t)
+	db := resetTestDB(t)
 	t.Cleanup(func() { rate.SetGlobalLimit(0); rate.ResetGlobalTraffic() })
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	admin := sessionCookiesFromIdentity(t, servercfg.Current(), (&webservice.SessionIdentity{
 		Version:       webservice.SessionIdentityVersion,
 		Authenticated: true,
@@ -1531,7 +1550,7 @@ func TestGlobalTrafficAndRateLimit(t *testing.T) {
 	}).Normalize())
 
 	save := performFormRequest(handler, http.MethodPost, "/global/save", admin, map[string]string{"globalIpListPriority": "0", "globalRateLimit": "100"})
-	if !strings.Contains(save.Body.String(), `"status":1`) || rate.GlobalLimit() != 100*1024 || file.Db.JsonDb.Global.RateLimit != 100 {
+	if !strings.Contains(save.Body.String(), `"status":1`) || rate.GlobalLimit() != 100*1024 || db.JsonDb.Global.RateLimit != 100 {
 		t.Fatalf("POST /global/save = %s, limit %d", save.Body.String(), rate.GlobalLimit())
 	}
 
@@ -1545,7 +1564,7 @@ func TestGlobalTrafficAndRateLimit(t *testing.T) {
 	if in, out := rate.GlobalTraffic(); !strings.Contains(cleared.Body.String(), `"status":1`) || in != 0 || out != 0 {
 		t.Fatalf("POST /client/clear = %d %s, traffic %d/%d", cleared.Code, cleared.Body.String(), in, out)
 	}
-	if g := file.Db.JsonDb.Global; g.InletFlow != 0 || g.ExportFlow != 0 {
+	if g := db.JsonDb.Global; g.InletFlow != 0 || g.ExportFlow != 0 {
 		t.Fatalf("cleared traffic not stored: %d/%d", g.InletFlow, g.ExportFlow)
 	}
 }
@@ -1555,17 +1574,19 @@ func TestGlobalTrafficAndRateLimit(t *testing.T) {
 // of reverse proxies such as Nginx, which then failed the login.
 func TestLoginSetsOneSessionCookie(t *testing.T) {
 	repoRoot := testRepoRoot(t)
-	oldConfPath := common.ConfPath
-	common.ConfPath = repoRoot
-	defer func() { common.ConfPath = oldConfPath }()
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = repoRoot
+	defer func() { runenv.ConfPath = oldConfPath }()
 	configPath := writeTestConfig(t, "nps.conf", "web_username=admin\nweb_password=secret\nweb_base_url=\nopen_captcha=false\nsecure_mode=true\n")
 	if err := servercfg.Load(configPath); err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	resetTestDB(t)
-	crypt.InitTls(tls.Certificate{})
+	db := resetTestDB(t)
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	page := httptest.NewRecorder()
 	handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/login/index", nil))
@@ -1573,7 +1594,7 @@ func TestLoginSetsOneSessionCookie(t *testing.T) {
 	if m == nil {
 		t.Fatal("no login nonce on the login page")
 	}
-	pubPEM, err := crypt.GetRSAPublicKeyPEM()
+	pubPEM, err := testIdentity().RSAPublicKeyPEM()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1618,3 +1639,21 @@ func TestLoginSetsOneSessionCookie(t *testing.T) {
 		t.Fatalf("GET /index/index with the login cookie status = %d, want 200", indexResp.Code)
 	}
 }
+
+func mustInit(t *testing.T, db *file.DbUtils) http.Handler {
+	t.Helper()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler
+}
+
+// testIdentity is the login key of the test web managers.
+var testIdentity = sync.OnceValue(func() *crypt.Identity {
+	id, err := crypt.NewIdentity(tls.Certificate{})
+	if err != nil {
+		panic(err)
+	}
+	return id
+})

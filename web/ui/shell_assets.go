@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/runenv"
 )
 
 type ManagementShellAssets struct {
@@ -25,7 +26,7 @@ func (a ManagementShellAssets) Clone() ManagementShellAssets {
 }
 
 func DefaultManagementShellAssets(baseURL string) ManagementShellAssets {
-	return ResolveManagementShellAssets(filepath.Join(common.GetRunPath(), "web", "static", "app"), joinShellAssetBase(baseURL, "/static/app"))
+	return ResolveManagementShellAssets(filepath.Join(runenv.GetRunPath(), "web", "static", "app"), joinShellAssetBase(baseURL, "/static/app"))
 }
 
 func ResolveManagementShellAssets(staticRoot, staticBase string) ManagementShellAssets {
@@ -124,10 +125,8 @@ func appendShellAsset(target *[]string, staticBase, raw string, extensions ...st
 		return
 	}
 	value := normalizeShellAssetPath(staticBase, raw)
-	for _, existing := range *target {
-		if existing == value {
-			return
-		}
+	if slices.Contains(*target, value) {
+		return
 	}
 	*target = append(*target, value)
 }

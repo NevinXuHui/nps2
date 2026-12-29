@@ -4,26 +4,16 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5><span id="langtag"></span><span></span></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="content">
                     <div class="table-responsive">
                         <div id="toolbar">
-                            {{ if or (not .type) (ne .type "file") }}
-                            <a class="btn btn-primary dim" href="{{.web_base_url}}/index/add?type={{.type}}&client_id={{.client_id}}">
-                                <i class="fa fa-fw fa-lg fa-plus"></i>
-                                <span langtag="word-add"></span>
-                            </a>
+                            {{ if and .type (eq .type "service") }}
+                            <p class="text-muted m-b-none"><span langtag="info-servicelist"></span> <a href="https://d-jy.net/docs/nps/#/guide/tunnels/virtual-backend" target="_blank" rel="noopener" langtag="word-learnmore"></a></p>
+                            {{ else }}
+                            <a class="nps-btn nps-btn-primary" href="{{.web_base_url}}/index/add?type={{.type}}&client_id={{.client_id}}"><i class="fa fa-plus" aria-hidden="true"></i><span langtag="word-add"></span></a>
                             {{ end }}
                         </div>
-                        <table class="table-striped table-hover" data-mobile-responsive="true" id="taskList_table"></table>
                     </div>
                 </div>
                 <div class="ibox-content">
@@ -34,7 +24,10 @@
     </div>
 </div>
 
+<script src="{{.web_base_url}}/static/js/launch-generator.js?v={{asset "js/launch-generator.js"}}"></script>
 <script>
+    {{ $p2p := and .type (eq .type "secret") }}
+    var launchBase = {carriers: {{.link_urls}}, primary: {{.bridge_url}}, bin: {{.npc_bin}}, base: {{.web_base_url}}, visitor: {{.visitor_vkey}}};
     name = '{{.name}}:'.replace(/\s*/g, "")
     $('#langtag').attr('langtag', 'page-list' + name.replace(/:.*/, "")).next().text(name.split(":")[1])
 
@@ -52,19 +45,84 @@
     }
 
     /*bootstrap table*/
-    function uploadLimitValue(row) {
-        var limit = Number(row.UploadLimit) || 0;
-        var value = limit === 0 ? '<span langtag="word-unlimitedrate"></span>' : limit + ' KB/s';
-        return '<span role="button" tabindex="0" style="cursor:pointer" onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'upload_limit\'})" onkeydown="if (event.key === \'Enter\' || event.key === \' \') { event.preventDefault(); this.click(); }">' + value + '</span>';
+    function rateLimitText(v) {
+        v = Number(v) || 0;
+        return v ? v + ' KB/s' : '<span langtag="word-unlimitedrate"></span>';
     }
 
-    function downloadLimitValue(row) {
-        var limit = Number(row.DownloadLimit) || 0;
-        var value = limit === 0 ? '<span langtag="word-unlimitedrate"></span>' : limit + ' KB/s';
-        return '<span role="button" tabindex="0" style="cursor:pointer" onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'download_limit\'})" onkeydown="if (event.key === \'Enter\' || event.key === \' \') { event.preventDefault(); this.click(); }">' + value + '</span>';
+    // Everything a client reports (kind, name, target) is shown escaped.
+    function copyKeys() {
+        return 'onkeydown="if (event.key === \'Enter\' || event.key === \' \') { event.preventDefault(); this.click(); }"';
     }
 
-    $('#table').bootstrapTable({
+    // entryAddr is where visitors reach a tunnel: its bound listen IP, or
+    // the address npc connects to when it listens on every address.
+    function entryAddr(row) {
+        var ip = row.ServerIp && row.ServerIp !== '0.0.0.0' && row.ServerIp !== '::' ? row.ServerIp : {{.ip}};
+        if (!ip) return String(row.Port);
+        return (ip.indexOf(':') >= 0 ? '[' + ip + ']' : ip) + ':' + row.Port;
+    }
+
+    function copyable(v) {
+        return '<span role="button" tabindex="0" style="cursor:pointer" onclick="oCopy(this)" ' + copyKeys() + '>' + escapeHtml(v == null ? '' : v) + '</span>';
+    }
+
+    // tunnelMenu is the ⋯ menu of a tunnel; start and stop are its switch.
+    function tunnelMenu(row) {
+        var args = {id: row.Id};
+        // what the confirmation names: kind, remark and port
+        var subject = [listText('scheme-' + row.Mode.toLowerCase(), row.Mode), row.Remark, row.Port ? ':' + row.Port : ''].filter(Boolean).join(' · ');
+        return {
+            items: [
+                {icon: 'fa-eraser', label: 'word-clearflow', act: 'clear'},
+                '-',
+                {icon: 'fa-trash', label: 'word-delete', act: 'delete', danger: true}
+            ],
+            pick: function (act) {
+                if (act === 'clear') submitform('clear', '{{.web_base_url}}/index/clear', {id: row.Id, mode: 'flow'}, null, subject);
+                else if (act === 'delete') submitform('delete', '{{.web_base_url}}/index/del', args, null, subject);
+            }
+        };
+    }
+
+    var clientScoped = new URLSearchParams(location.search).has('client_id')
+    // A list opened for one client shows that client in its title.
+    function scopedColumn(c) {
+        return !clientScoped || (c.field !== 'Client.Id' && c.field !== 'Client.VerifyKey')
+    }
+
+    // A virtual backend is reported by a client and listens nowhere: the
+    // client, what it calls the service, its kind and network, and the target
+    // to copy into the target of a tunnel.
+    var serviceColumns = [
+        {
+            field: 'Client.Id',
+            title: '<span langtag="word-clientid"></span>',
+            halign: 'center',
+            formatter: function (value, row) {
+                var text = row.Client.Remark ? (row.Client.Id + ' · ' + row.Client.Remark) : row.Client.Id
+                return '<span role="button" tabindex="0" style="cursor:pointer" data-copy="' + escapeHtml(row.Client.VerifyKey) + '" onclick="copyText(this.dataset.copy)" ' + copyKeys() + '>' + escapeHtml(text) + '</span>'
+            }
+        },
+        {field: 'Remark', title: '<span langtag="word-remark"></span>', halign: 'center', formatter: function (value) { return copyable(value) }},
+        {field: 'ServiceKind', title: '<span langtag="word-servicekind"></span>', halign: 'center',
+            formatter: function (value) { return escapeHtml(String(value == null ? '' : value).toUpperCase()) }},
+        {field: 'TargetType', title: '<span langtag="word-network"></span>', halign: 'center',
+            formatter: function (value) { return escapeHtml(String(value == null ? '' : value).toUpperCase()) }},
+        {field: 'Target.TargetStr', title: '<span langtag="word-target"></span>', halign: 'center', formatter: function (value) { return copyable(value) }},
+        {
+            field: 'option',
+            title: '<span langtag="word-option"></span>',
+            align: 'center',
+            halign: 'center',
+            formatter: function (value, row) {
+                // a backend a client reports has nothing to stop, delete or edit
+                return '<div class="nps-row-actions"><button type="button" class="nps-icon-btn" data-copy="' + escapeHtml(row.Target.TargetStr) + '" onclick="copyText(this.dataset.copy)" langtitle="lg-copy"><i class="fa fa-copy" aria-hidden="true"></i><span class="sr-only" langtag="lg-copy"></span></button></div>'
+            }
+        }
+    ].filter(scopedColumn)
+
+    npsList.init('#table', {
         toolbar: "#toolbar",
         idField: "Id",
         uniqueId: "Id",
@@ -91,78 +149,48 @@
         pagination: true, //分页
         sidePagination: 'server', //服务器端分页
         pageNumber: 1,
-        pageList: [5, 10, 20, 50, 100, 'all'],
-        cookie: true,
-        cookieIdTable: '{{.type}}',
-        cookieStorage: 'localStorage',
-        detailView: true,
+        cookieIdTable: '{{if .type}}{{.type}}{{else}}tunnel{{end}}',
+        detailView: {{ if and .type (eq .type "service") }}false{{ else }}true{{ end }},
         smartDisplay: true, // 智能显示 pagination 和 cardview 等
-        onExpandRow: function () { $('body').setLang('.detail-view'); },
+        onExpandRow: function (index, row, $el) { $('body').setLang('.detail-view'); if (row.Mode == 'secret') LaunchGen.fill(launchBase, 'tunnel', row, $el); },
         onLoadSuccess:function (data) { $('body').setLang('.detail-view'); },
         onPostBody: function (data) { if ($(this)[0].locale != undefined ) $('body').setLang('#table'); },
         detailFormatter: function (index, row, element) {
-            var proxyprotocol = ''
-            if (row.Mode == "tcp" || row.Mode == "udp") {
-                proxyprotocol = '<b langtag="word-proxyprotocoltitle"></b>: <span langtag="word-proxyprotocolv' + row.Target.ProxyProtocol + '"></span>&emsp;'
+            var f = row.Flow, item = detailItem, cols = function (fields) { return npsList.detailColumns('#table', row, index, fields) }
+            var yesNo = function (v) { return '<span langtag="word-' + (v ? 'yes' : 'no') + '"></span>' }
+            var usage = item('word-inletflow', npsLiveValue('Flow.InletFlow', changeunit(f.InletFlow)))
+                + item('word-exportflow', npsLiveValue('Flow.ExportFlow', changeunit(f.ExportFlow)))
+                + item('word-flowlimit', f.FlowLimit ? f.FlowLimit + ' MB' : '<span langtag="word-false"></span>')
+                + item('word-timelimit', timeLimitText(f.TimeLimit))
+                + item('word-maxconnections', Number(row.MaxConn) || 0)
+                + item('word-uploadlimit', rateLimitText(row.UploadLimit))
+                + item('word-downloadlimit', rateLimitText(row.DownloadLimit))
+                // speed and traffic columns the table may hide
+                + cols(['Speed', 'UploadRate', 'DownloadRate', 'DirectFlow', 'TotalFlow', 'ActualFlow', 'FlowRemain', 'TimeRemain', 'NowConn'])
+            var transport = item('word-crypt', '<span langtag="word-' + row.Client.Cnf.Crypt + '"></span>')
+                + item('word-compress', '<span langtag="word-' + row.Client.Cnf.Compress + '"></span>')
+                + (row.Mode == 'secret' ? '' : item('word-ishttp', '<span langtag="word-' + row.IsHttp + '"></span>'))
+            var backend = (row.Mode == 'tcp' || row.Mode == 'udp' ? item('word-proxyprotocoltitle', '<span langtag="word-proxyprotocolv' + row.Target.ProxyProtocol + '"></span>') : '')
+                + cols(['Target.LocalProxy', 'NoRelay'])
+            var destScope = {1: 'word-whitelist', 2: 'word-blacklist'}[Number(row.DestAclMode || 0)] || 'word-disable'
+            var dest = item('word-destacl', '<span langtag="' + destScope + '"></span>')
+            var access = ''
+            if (row.Mode != 'secret') access = accessListDetail(row)
+            if (row.Mode == 'mixProxy') {
+                access += item('word-basicusername', escapeHtml(row.Client.Cnf.U))
+                    + item('word-basicpassword', escapeHtml(row.Client.Cnf.P))
+                    + (row.UserAuth && row.UserAuth.Content ? item('word-auth', '<code class="hl-pre">' + escapeHtml(row.UserAuth.Content) + '</code>') : '')
             }
-            var usage = '<b langtag="word-exportflow"></b>: <span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow\'})">' + npsLiveValue('Flow.ExportFlow', changeunit(row.Flow.ExportFlow)) + '</span>&emsp;'
-                + '<b langtag="word-inletflow"></b>: <span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow\'})">' + npsLiveValue('Flow.InletFlow', changeunit(row.Flow.InletFlow)) + '</span>&emsp;'
-                + '<b langtag="word-flowlimit"></b>: <span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow_limit\'})">' + row.Flow.FlowLimit + 'MB</span>&emsp;'
-                + '<b langtag="word-timelimit"></b>: <span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'time_limit\'})">' + row.Flow.TimeLimit + '</span>&emsp;'
-            usage += '<b langtag="word-maxconnections"></b>: <span role="button" tabindex="0" style="cursor:pointer" onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'max_conn\'})" onkeydown="if (event.key === \'Enter\' || event.key === \' \') { event.preventDefault(); this.click(); }">' + (Number(row.MaxConn) || 0) + '</span>&emsp;'
-            usage += '<b langtag="word-uploadlimit"></b>: ' + uploadLimitValue(row) + '&emsp;'
-                + '<b langtag="word-downloadlimit"></b>: ' + downloadLimitValue(row) + '&emsp;'
-            var transport = '<b langtag="word-crypt"></b>: <span langtag="word-' + row.Client.Cnf.Crypt + '"></span>&emsp;'
-                + '<b langtag="word-compress"></b>: <span langtag="word-' + row.Client.Cnf.Compress + '"></span>&emsp;'
-                + proxyprotocol
-                + '<b langtag="word-ishttp"></b>: <span langtag="word-' + row.IsHttp + '"></span>&emsp;<br/><br>'
-            var tmp = '<p>运行状态：' + npsLiveValue('RunStatus', tunnelRuntimeBadge(row) || (row.RunStatus ? '运行中' : '已关闭')) + '</p>' + resourceDetailSection('section-limits', usage)
-                + resourceDetailSection('section-transport', transport)
-            var access = row.Mode != "secret" && row.Mode != "p2p" ? accessListDetail(row) : ''
-            if (row.Mode != "mixProxy") {
-                tmp += resourceDetailSection('section-access', access)
-            }
-            if (row.Mode == "mixProxy") {
-                // 0=off, 1=whitelist, 2=blacklist
-                var destMode = Number(row.DestAclMode || 0)
-                var modeSpan = ''
-                if (destMode === 1) {
-                    modeSpan = '<span langtag="word-whitelist"></span>'
-                } else if (destMode === 2) {
-                    modeSpan = '<span langtag="word-blacklist"></span>'
-                } else {
-                    modeSpan = '<span langtag="word-disable"></span>'
-                }
-                var destAclInfo = '<b langtag="word-destacl"></b>: ' + modeSpan + '&emsp;'
-                return tmp + resourceDetailSection('section-access', access
-                    + '<b langtag="word-basicusername"></b>: ' + row.Client.Cnf.U + '&emsp;'
-                    + '<b langtag="word-basicpassword"></b>: ' + row.Client.Cnf.P + '&emsp;<br/><br>'
-                    + '<b langtag="word-auth"></b>: ' + (row.UserAuth && row.UserAuth.Content ? row.UserAuth.Content : '') + '&emsp;<br/><br>'
-                    ) + resourceDetailSection('section-destination', destAclInfo)
-            }
-            if (row.Mode == "file") {
-                return tmp + resourceDetailSection('section-target', ''
-                    + '<b langtag="word-localpath"></b>: ' + row.LocalPath + '&emsp;'
-                    + '<b langtag="word-stripprefix"></b>: ' + row.StripPre + '&emsp;<br/><br>'
-                    + '<b langtag="word-target"></b>: <span onclick="oCopy(this)">' + row.Target.TargetStr + '</span>&emsp;')
-            }
-            if (row.Mode == "p2p") {
-                return tmp + resourceDetailSection('section-commands', ''
-                    + '<b langtag="word-commandaccessp2p"></b>: ' + '<code onclick="oCopy(this)">' + "./npc{{.win}} -server=\"{{.addr}}\" -vkey=\"" + row.Client.VerifyKey
-                    + "\" -type=\"" + {{.bridgeType}} + "\" -password=\"" + row.Password + "\" -target=\"" + row.Target.TargetStr + "\" -target_type=\"" + row.TargetType + "\"</code>" + "<br/><br>"
-                    + '<b langtag="word-commandaccessp2ps"></b>: ' + '<code onclick="oCopy(this)">' + "./npc{{.win}} -server=\"{{.addr}}\" -vkey=\"" + row.Client.VerifyKey
-                    + "\" -type=\"" + {{.bridgeType}} + "\" -password=\"" + row.Password + "\" -local_type=\"p2ps\" -fallback_secret=\"{{if .allow_secret_link}}true{{else}}false{{end}}\"" + "</code>" + "<br/><br>"
-                    + '<b langtag="word-commandaccessp2pt"></b>: ' + '<code onclick="oCopy(this)">' + "./npc{{.win}} -server=\"{{.addr}}\" -vkey=\"" + row.Client.VerifyKey
-                    + "\" -type=\"" + {{.bridgeType}} + "\" -password=\"" + row.Password + "\" -local_type=\"p2pt\" -fallback_secret=\"{{if .allow_secret_link}}true{{else}}false{{end}}\"" + "</code>")
-            }
-            if (row.Mode == "secret") {
-                return tmp + resourceDetailSection('section-commands', '' + '<b langtag="word-commandaccess"></b>: ' + '<code onclick="oCopy(this)">' + "./npc{{.win}} -server=\"{{.addr}}\" -vkey=\"" + row.Client.VerifyKey
-                    + "\" -type=\"" + {{.bridgeType}} + "\" -password=\"" + row.Password + "\" -target_type=\"" + row.TargetType + "\" -local_type=\"secret\"" + "</code>")
-            }
-            return '<div class="resource-details">' + tmp + '</div>'
+            return detailGrid(detailSection('section-overview', cols(['HttpProxy', 'Socks5Proxy', 'TargetType', 'Password']))
+                + detailSection('section-limits', usage)
+                + detailSection('section-transport', transport)
+                + detailSection('section-backend', backend)
+                + detailSection('section-access', access)
+                + (row.Mode == 'mixProxy' || row.Mode == 'secret' ? detailSection('section-destination', dest) : '')
+                + (row.Mode == 'secret' ? detailSection('section-commands', LaunchGen.detail(launchBase, 'tunnel', row), true) : ''))
         },
         // 表格的列
-        columns: [
+        columns: {{ if and .type (eq .type "service") }}serviceColumns{{ else }}[
  {{if .cluster_enabled}}
  {field:'Node',title:'所属节点',formatter:function(value){return $('<span>').text(value||'').prop('outerHTML');}},
 
@@ -182,18 +210,19 @@
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
+                    return copyable(value)
                 }
             },
             {
                 field: 'Client.Id', //域值
                 title: '<span langtag="word-clientid"></span>', //标题
                 halign: 'center',
+                detail: false, // a column of the table
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
                     var text = row.Client.Remark ? (row.Client.Id + ' · ' + row.Client.Remark) : row.Client.Id
-                    return '<span onclick="copyText(\'' + row.Client.VerifyKey + '\')">' + text + '</span>'
+                    return '<span role="button" tabindex="0" style="cursor:pointer" data-copy="' + escapeHtml(row.Client.VerifyKey) + '" onclick="copyText(this.dataset.copy)" ' + copyKeys() + '>' + escapeHtml(text) + '</span>'
                 }
             },
             {
@@ -203,17 +232,18 @@
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
+                    return copyable(value)
                 }
             },
             {
                 field: 'Client.VerifyKey', //域值
                 title: '<span langtag="word-verifykey"></span>', //标题
                 halign: 'center',
+                detail: false, // the key of the client is not part of a tunnel's details
                 visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
+                    return copyable(value)
                 }
             },
             {{ if not .type }}
@@ -232,58 +262,47 @@
                 field: 'Port', //域值
                 title: '<span langtag="word-port"></span>', //标题
                 halign: 'center',
-                visible: true, //false表示不显示
+                visible: {{ if and .type (eq .type "secret") }}false{{ else }}true{{ end }}, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
+                    var generated = row.Generated || (row.NoStore && row.Target && String(row.Target.TargetStr).indexOf('service://') === 0)
+                    return copyable(row.Mode == 'tcp' || row.Mode == 'udp' ? entryAddr(row) : value)
+                        + (row.ServiceDown ? ' <span class="badge badge-danger" langtag="word-servicedown"></span>' : '')
+                        + (generated ? ' <span class="badge badge-secondary" langtag="word-generatedtunnel"></span>' : '')
                 }
             },
-            {{ if or (not .type) (eq .type "tcp") (eq .type "udp") (eq .type "secret") (eq .type "p2p") }}
+            {{ if or (not .type) (eq .type "tcp") (eq .type "udp") (eq .type "secret") }}
             {
                 field: 'Target.TargetStr', //域值
                 title: '<span langtag="word-target"></span>', //标题
                 halign: 'center',
-                visible: true, //false表示不显示
+                visible: {{ if and .type (eq .type "secret") }}false{{ else }}true{{ end }}, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
+                    return copyable(value)
                 }
             },
             {{ end }}
-            {{ if or (not .type) (eq .type "secret") (eq .type "p2p") }}
+            {{ if or (not .type) (eq .type "secret") }}
             {
                 field: 'TargetType', //域值
                 title: '<span langtag="word-targettype"></span>', //标题
                 halign: 'center',
-                visible: true, //false表示不显示
+                visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + String(value).toUpperCase() + '</span>'
+                    return copyable(String(value).toUpperCase())
                 }
             },
             {
                 field: 'Password', //域值
-                title: '<span langtag="word-identificationkey"></span>', //标题
+                title: '<span langtag="{{ if $p2p }}word-accesskey{{ else }}word-identificationkey{{ end }}"></span>', //标题
                 halign: 'center',
-                visible: true, //false表示不显示
+                visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
+                    return copyable(value)
                 }
-            },
-            {{ end }}
-            {{ if and .type (eq .type "file") }}
-            {
-                field: 'LocalPath', //域值
-                title: '<span langtag="word-localpath"></span>', //标题
-                halign: 'center',
-                visible: true //false表示不显示
-            },
-            {
-                field: 'StripPre', //域值
-                title: '<span langtag="word-stripprefix"></span>', //标题
-                halign: 'center',
-                visible: true //false表示不显示
             },
             {{ end }}
             {{ if and .type (eq .type "mixProxy") }}
@@ -292,18 +311,11 @@
                 title: '<span langtag="word-httpproxy"></span>', //内容
                 align: 'center',
                 halign: 'center',
+                detail: false, // a column of the table
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
-                formatter: function (value, row, index) {
-                    btn_group = '<div class="btn-group">'
-                    if (value) {
-                        btn_group += '<a onclick="submitform(\'stop\', \'{{.web_base_url}}/index/stop\', {\'id\':' + row.Id + ', \'mode\': \'http\'})" class="btn btn-outline btn-warning"><i class="fa fa-pause"></i></a>'
-                    } else {
-                        btn_group += '<a onclick="submitform(\'start\', \'{{.web_base_url}}/index/start\', {\'id\':' + row.Id + ', \'mode\': \'http\'})" class="btn btn-outline btn-primary"><i class="fa fa-play"></i></a>'
-                    }
-                    btn_group += '</div>'
-                    return btn_group
-
+                formatter: function (value, row) {
+                    return npsList.statusSwitch(value, '{{.web_base_url}}/index/start', '{{.web_base_url}}/index/stop', {id: row.Id, mode: 'http'})
                 }
             },
             {
@@ -311,17 +323,11 @@
                 title: '<span langtag="word-socks5proxy"></span>', //内容
                 align: 'center',
                 halign: 'center',
+                detail: false, // a column of the table
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
-                formatter: function (value, row, index) {
-                    btn_group = '<div class="btn-group">'
-                    if (value) {
-                        btn_group += '<a onclick="submitform(\'stop\', \'{{.web_base_url}}/index/stop\', {\'id\':' + row.Id + ', \'mode\': \'socks5\'})" class="btn btn-outline btn-warning"><i class="fa fa-pause"></i></a>'
-                    } else {
-                        btn_group += '<a onclick="submitform(\'start\', \'{{.web_base_url}}/index/start\', {\'id\':' + row.Id + ', \'mode\': \'socks5\'})" class="btn btn-outline btn-primary"><i class="fa fa-play"></i></a>'
-                    }
-                    btn_group += '</div>'
-                    return btn_group
+                formatter: function (value, row) {
+                    return npsList.statusSwitch(value, '{{.web_base_url}}/index/start', '{{.web_base_url}}/index/stop', {id: row.Id, mode: 'socks5'})
                 }
             },
             {{ end }}
@@ -330,7 +336,7 @@
                 title: '<span langtag="word-speed"></span>',
                 align: 'center',
                 halign: 'center',
-                visible: true,
+                visible: false,
                 sortable: true,
                 sortName: 'speed',
                 formatter: function (value, row, index) {
@@ -369,7 +375,7 @@
                 visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow\'})">' + changeunit(row.Flow.InletFlow) + '</span>'
+                    return '<span style="white-space:nowrap">' + changeunit(row.Flow.InletFlow) + '</span>'
                 }
             },
             {
@@ -380,18 +386,34 @@
                 visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow\'})">' + changeunit(row.Flow.ExportFlow) + '</span>'
+                    return '<span style="white-space:nowrap">' + changeunit(row.Flow.ExportFlow) + '</span>'
+                }
+            },
+            {
+                field: 'DirectFlow',
+                title: '<span langtag="word-directflow"></span>',
+                align: 'center',
+                halign: 'center',
+                visible: {{ if $p2p }}true{{ else }}false{{ end }},
+                sortable: false,
+                // Only a point-to-point tunnel has direct paths.
+                detail: {{ if $p2p }}false{{ else }}function (row) { return row.Mode == 'secret'; }{{ end }},
+                formatter: function (value, row, index) {
+                    if (row.Mode != 'secret') return '-'
+                    var flow = row.Flow || {}
+                    return '<span style="white-space:nowrap">' + changeunit(flow.DirectIn || 0) + ' / ' + changeunit(flow.DirectOut || 0) + '</span>'
                 }
             },
             {
                 field: 'TotalFlow', //域值
-                title: '<span langtag="word-totalflow"></span>', //内容
+                title: '<span langtag="{{ if $p2p }}word-relayflow{{ else }}word-totalflow{{ end }}"></span>', //内容
                 align: 'center',
                 halign: 'center',
-                visible: true, //false表示不显示
+                detail: {{ if $p2p }}false{{ else }}true{{ end }}, // a column of the table on the point-to-point list
+                visible: {{ if $p2p }}true{{ else }}false{{ end }}, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow\'})">' + changeunit(typeof value === 'number' ? value : row.Flow.InletFlow + row.Flow.ExportFlow) + '</span>'
+                    return '<span style="white-space:nowrap">' + changeunit(typeof value === 'number' ? value : row.Flow.InletFlow + row.Flow.ExportFlow) + '</span>'
                 }
             },
             {
@@ -416,7 +438,7 @@
                     if (row.Flow.FlowLimit === 0) {
                         return '∞'
                     }
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow_limit\'})">' + changeunit(typeof value === 'number' ? value : flowRemain(row.Flow)) + '</span>'
+                    return changeunit(typeof value === 'number' ? value : flowRemain(row.Flow))
                 }
             },
             {
@@ -427,7 +449,7 @@
                 visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'time_limit\'})">' + getRemainingTime(row.Flow.TimeLimit).formatted + '</span>'
+                    return getRemainingTime(row.Flow.TimeLimit).formatted
                 }
             },
             {
@@ -437,7 +459,7 @@
                 halign: 'center',
                 visible: false,
                 formatter: function (value, row, index) {
-                    return uploadLimitValue(row);
+                    return rateLimitText(row.UploadLimit);
                 }
             },
             {
@@ -447,7 +469,7 @@
                 halign: 'center',
                 visible: false,
                 formatter: function (value, row, index) {
-                    return downloadLimitValue(row);
+                    return rateLimitText(row.DownloadLimit);
                 }
             },
             {
@@ -461,7 +483,7 @@
                     if (value === 0) {
                         return '<span langtag="word-false"></span>'
                     }
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'flow_limit\'})">' + changeunit(value * 1024 * 1024) + '</span>'
+                    return changeunit(value * 1024 * 1024)
                 }
             },
             {
@@ -475,7 +497,7 @@
                     if (value === "0001-01-01T00:00:00Z") {
                         return '<span langtag="word-false"></span>'
                     }
-                    return '<span onclick="submitform(\'clear\', \'{{.web_base_url}}/index/clear\', {\'id\':' + row.Id + ', \'mode\': \'time_limit\'})">' + value + '</span>'
+                    return value
                 }
             },
             {
@@ -483,53 +505,77 @@
                 title: '<span langtag="word-nowconn"></span>', //内容
                 align: 'center',
                 halign: 'center',
-                visible: true, //false表示不显示
-                sortable: true, //启用排序
-                formatter: function (value, row, index) {
-                    return '<span onclick="oCopy(this)">' + value + '</span>'
-                }
-            },
-            {
-                field: 'Status', //域值
-                title: '<span langtag="word-status"></span>', //内容
-                align: 'center',
-                halign: 'center',
                 visible: false, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
-                    if (value) {
-                        return '<span class="badge badge-primary" langtag="word-open"></span>'
-                    } else {
-                        return '<span class="badge badge-badge" langtag="word-close"></span>'
-                    }
+                    return copyable(value)
+                }
+            },
+            {{ if or (not .type) (eq .type "secret") }}
+            {
+                field: 'NoRelay',
+                title: '<span langtag="word-allowrelay"></span>',
+                align: 'center',
+                halign: 'center',
+                detail: function (row) { return row.Mode == "secret" },
+                visible: false,
+                formatter: function (value, row, index) {
+                    return value ? '<span class="badge badge-badge" langtag="word-no"></span>' : '<span class="badge badge-primary" langtag="word-yes"></span>'
+                }
+            },
+            {{ end }}
+            {{ if or (not .type) (eq .type "tcp") (eq .type "udp") (eq .type "secret") }}
+            {
+                field: 'Target.LocalProxy',
+                title: '<span langtag="word-localproxycol"></span>',
+                align: 'center',
+                halign: 'center',
+                visible: false,
+                formatter: function (value, row, index) {
+                    return value ? '<span class="badge badge-primary" langtag="word-yes"></span>' : '<span class="badge badge-badge" langtag="word-no"></span>'
+                }
+            },
+            {{ end }}
+            {
+                field: 'Status', //域值
+                title: '<span langtag="word-enabledstatus"></span>', //内容
+                align: 'center',
+                halign: 'center',
+                detail: false, // a column of the table
+                visible: true, //false表示不显示
+                sortable: true, //启用排序
+                formatter: function (value, row) {
+                    return npsList.statusSwitch(value, '{{.web_base_url}}/index/start', '{{.web_base_url}}/index/stop', {id: row.Id})
                 }
             },
             {
                 field: 'RunStatus', //域值
-                title: '<span langtag="word-runstatus"></span>', //内容
+                title: '<span langtag="word-listenstatus"></span>', //内容
                 align: 'center',
                 halign: 'center',
-                visible: true, //false表示不显示
+                detail: false, // the pause/start button shows it
+                visible: false, // the switch of the option column shows it; the column is there to be chosen
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
                     var status = tunnelRuntimeBadge(row);
                     if (status) return status;
                     if (value) {
                         if (row.Mode && row.Mode == "tcp") {
-                            return '<a href="' + 'http://{{.ip}}:' + row.Port + '" target="_blank"><span class="badge badge-primary" langtag="word-open"></span></a>'
+                            return '<a href="' + 'http://{{.ip}}:' + row.Port + '" target="_blank"><span class="badge badge-primary" langtag="word-listening"></span></a>'
                         } else {
-                            return '<span class="badge badge-primary" langtag="word-open"></span>'
+                            return '<span class="badge badge-primary" langtag="word-listening"></span>'
                         }
                     } else {
-                        return '<span class="badge badge-badge" langtag="word-close"></span>'
+                        return '<span class="badge badge-badge" langtag="word-notlistening"></span>'
                     }
                 }
             },
             {
                 field: 'Client.IsConnect', //域值
                 title: '<span langtag="word-clientstatus"></span>', //内容
-                align: 'center',
-                halign: 'center',
+                align: 'left',
+                halign: 'left',
+                detail: false, // a column of the table
                 visible: true, //false表示不显示
                 sortable: true, //启用排序
                 formatter: function (value, row, index) {
@@ -550,28 +596,17 @@
                 align: 'center',
                 halign: 'center',
                 visible: true, //false表示不显示
-                formatter: function (value, row, index) {
-                    btn_group = '<div class="btn-group">'
-                    if (row.Status) {
-                        btn_group += "<a onclick=\"submitform('stop', '{{.web_base_url}}/index/stop', {'id':" + row.Id
-                        btn_group += '})" class="btn btn-outline btn-warning"><i class="fa fa-pause"></i></a>'
-                    } else {
-                        btn_group += "<a onclick=\"submitform('start', '{{.web_base_url}}/index/start', {\'id\':" + row.Id
-                        btn_group += '})" class="btn btn-outline btn-primary"><i class="fa fa-play"></i></a>'
-                    }
-                    btn_group += "<a onclick=\"submitform('delete', '{{.web_base_url}}/index/del', {'id':" + row.Id
-                    btn_group += '})" class="btn btn-outline btn-danger"><i class="fa fa-trash"></i></a>'
-                    if (row.Mode && row.Mode !== "file") {
-                        btn_group += '<a href="{{.web_base_url}}/index/edit?id=' + row.Id + '" class="btn btn-outline btn-success"><i class="fa fa-edit"></i></a>'
-                    }
-                    btn_group += '</div>'
-                    return btn_group
+                formatter: function (value, row) {
+                    var links = row.Mode == 'secret' ? [{icon: 'fa-terminal', label: 'word-startcommand', href: '{{.web_base_url}}/index/launch?id=' + row.Id}] : [];
+                    return npsList.rowActions(row, row.Mode ? '{{.web_base_url}}/index/edit?id=' + row.Id : '', links)
                 }
             }
-        ]
-    });
+        ].filter(scopedColumn){{ end }}
+    }, {key: 'tunnel-{{if .type}}{{.type}}{{else}}all{{end}}', rowMenu: tunnelMenu});
     initListLive('tunnel', '{{.web_base_url}}');
+    {{ if or (not .type) (ne .type "service") }}
     initListBatch('tunnel', '{{.web_base_url}}');
+    {{ end }}
 </script>
 
  {{if .cluster_enabled}}<script>$(function(){initClusterStateLive('tunnel','{{.web_base_url}}');});</script>{{end}}

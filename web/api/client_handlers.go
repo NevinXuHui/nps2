@@ -5,8 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
 	"github.com/djylb/nps/lib/rate"
 	webservice "github.com/djylb/nps/web/service"
 )
@@ -53,21 +52,32 @@ func (a *App) ListClients(c Context) {
 	respondClientList(c, clientRateRows(result.Rows), result.Total, result.BridgeIP, result.BridgeAddr, result.BridgeType, result.BridgePort, traffic)
 }
 
+// requestClientCompress is the compression of a client from the single
+// compress choice (0/1 or an algorithm) and the older compress_alg.
+func requestClientCompress(c Context) (bool, string) {
+	return model.ParseClientCompress(requestEscapedString(c, "compress"), requestEscapedString(c, "compress_alg"))
+}
+
 func (a *App) AddClient(c Context) {
-	id, err := a.Services.Clients.Add(webservice.AddClientInput{
-		Node:             requestString(c, "node"),
-		VKey:             requestEscapedString(c, "vkey"),
-		Remark:           requestEscapedString(c, "remark"),
-		User:             requestEscapedString(c, "u"),
-		Password:         requestEscapedString(c, "p"),
-		Compress:         common.GetBoolByStr(requestEscapedString(c, "compress")),
-		Crypt:            requestBoolValue(c, "crypt"),
+	compress, compressAlg := requestClientCompress(c)
+	id, err := a.Services.Clients.Add(webservice.AddClientInput{Node: requestString(c, "node"),
+		VKey:          requestString(c, "vkey"),
+		Remark:        requestEscapedString(c, "remark"),
+		User:          requestString(c, "u"),
+		Password:      requestString(c, "p"),
+		Compress:      compress,
+		CompressAlg:   compressAlg,
+		SchedulerDown: requestEscapedString(c, "scheduler_down"),
+		SchedulerUp:   requestEscapedString(c, "scheduler_up"),
+		Shaping:       requestBoolValue(c, "shaping"),
+		// a new client encrypts unless the request says crypt=0
+		Crypt:            requestBoolValue(c, "crypt", true),
 		ConfigConnAllow:  requestBoolValue(c, "config_conn_allow"),
 		RateLimit:        requestIntValue(c, "rate_limit"),
 		MaxConn:          requestIntValue(c, "max_conn"),
-		WebUserName:      requestEscapedString(c, "web_username"),
-		WebPassword:      requestEscapedString(c, "web_password"),
-		WebTotpSecret:    requestEscapedString(c, "web_totp_secret"),
+		WebUserName:      requestString(c, "web_username"),
+		WebPassword:      requestString(c, "web_password"),
+		WebTotpSecret:    requestString(c, "web_totp_secret"),
 		MaxTunnelNum:     requestIntValue(c, "max_tunnel"),
 		FlowLimit:        int64(requestIntValue(c, "flow_limit")),
 		TimeLimit:        requestEscapedString(c, "time_limit"),
@@ -79,12 +89,6 @@ func (a *App) AddClient(c Context) {
 		ajax(c, err.Error(), 0)
 		return
 	}
-	a.Emit(c, Event{
-		Name:     "client.created",
-		Resource: "client",
-		Action:   "create",
-		Fields:   map[string]interface{}{"id": id},
-	})
 	ajaxWithID(c, "add success", 1, id)
 }
 
@@ -103,30 +107,35 @@ func (a *App) GetClient(c Context) {
 	if client, err := a.Services.Clients.Get(id); err != nil {
 		respondCode(c, 0)
 	} else {
-		respondCodeData(c, 1, clientRateRows([]*file.Client{client})[0])
+		respondCodeData(c, 1, clientRateRows([]*model.Client{client})[0])
 	}
 }
 
 func (a *App) EditClient(c Context) {
+	compress, compressAlg := requestClientCompress(c)
 	cfg := a.currentConfig()
-	result, err := a.Services.Clients.Edit(webservice.EditClientInput{
-		ExpectedRevision:        requestExpectedRevision(c),
+	var result webservice.MutationResult
+	err := a.Services.Clients.Edit(webservice.EditClientInput{Result: &result, ExpectedRevision: requestExpectedRevision(c),
 		ID:                      requestIntValue(c, "id"),
 		IsAdmin:                 sessionBool(c, "isAdmin"),
 		AllowUserChangeUsername: cfg.Feature.AllowUserChangeUsername,
 		ReservedAdminUsername:   cfg.Web.Username,
-		VKey:                    requestEscapedString(c, "vkey"),
+		VKey:                    requestString(c, "vkey"),
 		Remark:                  requestEscapedString(c, "remark"),
-		User:                    requestEscapedString(c, "u"),
-		Password:                requestEscapedString(c, "p"),
-		Compress:                common.GetBoolByStr(requestEscapedString(c, "compress")),
-		Crypt:                   requestBoolValue(c, "crypt"),
+		User:                    requestString(c, "u"),
+		Password:                requestString(c, "p"),
+		Compress:                compress,
+		CompressAlg:             compressAlg,
+		SchedulerDown:           requestEscapedString(c, "scheduler_down"),
+		SchedulerUp:             requestEscapedString(c, "scheduler_up"),
+		Shaping:                 requestOptionalBool(c, "shaping"),
+		Crypt:                   requestOptionalBool(c, "crypt"),
 		ConfigConnAllow:         requestBoolValue(c, "config_conn_allow"),
 		RateLimit:               requestIntValue(c, "rate_limit"),
 		MaxConn:                 requestIntValue(c, "max_conn"),
-		WebUserName:             requestEscapedString(c, "web_username"),
-		WebPassword:             requestEscapedString(c, "web_password"),
-		WebTotpSecret:           requestEscapedString(c, "web_totp_secret"),
+		WebUserName:             requestString(c, "web_username"),
+		WebPassword:             requestString(c, "web_password"),
+		WebTotpSecret:           requestString(c, "web_totp_secret"),
 		MaxTunnelNum:            requestIntValue(c, "max_tunnel"),
 		FlowLimit:               int64(requestIntValue(c, "flow_limit")),
 		TimeLimit:               requestEscapedString(c, "time_limit"),
@@ -135,27 +144,21 @@ func (a *App) EditClient(c Context) {
 		RegisterKey:             requestString(c, "register_key"),
 		RegisterMaxHours:        requestIntValue(c, "register_max_hours"),
 	})
-	if err == nil || result.ConfigurationCommitted {
-		a.Emit(c, Event{
-			Name:     "client.updated",
-			Resource: "client",
-			Action:   "update",
-			Fields:   map[string]interface{}{"id": requestIntValue(c, "id")},
-		})
+	if a.Services.Backend.ClusterEnabled() {
+		respondClusterMutation(c, result, err)
+		return
+	}
+	if err != nil && errors.Is(err, webservice.ErrForbidden) {
+		respondClusterMutationError(c, err)
+		return
 	}
 	if err != nil {
-		if file.ClusterEnabled() {
-			respondClusterMutation(c, result, err)
-			return
-		}
 		switch {
-		case errors.Is(err, webservice.ErrForbidden):
-			respondClusterMutationError(c, err)
 		case errors.Is(err, webservice.ErrWebUsernameDuplicate):
 			ajax(c, "web login username duplicate, please reset", 0)
 		case errors.Is(err, webservice.ErrClientVKeyDuplicate):
 			ajax(c, "Vkey duplicate, please reset", 0)
-		case errors.Is(err, webservice.ErrInvalidAccessList):
+		case errors.Is(err, webservice.ErrInvalidAccessList), errors.Is(err, webservice.ErrInvalidScheduler):
 			ajax(c, err.Error(), 0)
 		case errors.Is(err, webservice.ErrRegisterKeyDuplicate):
 			ajax(c, "registration key duplicate, please reset", 0)
@@ -164,16 +167,37 @@ func (a *App) EditClient(c Context) {
 		}
 		return
 	}
-
-	if file.ClusterEnabled() {
-		respondClusterMutation(c, result, nil)
-		return
-	}
 	ajax(c, "save success", 1)
 }
 
+// GetClientLaunch returns the saved start command form.
+func (a *App) GetClientLaunch(c Context) {
+	client, err := a.Services.Clients.Get(requestIntValue(c, "id"))
+	if err != nil {
+		respondCode(c, 0)
+		return
+	}
+	respondCodeData(c, 1, client.LaunchForm)
+}
+
+// SaveClientLaunch stores the start command form; an empty form restores the default.
+func (a *App) SaveClientLaunch(c Context) {
+	respondLaunchSave(c, a.Services.Clients.SaveLaunchForm(requestIntValue(c, "id"), requestString(c, "form")))
+}
+
+func respondLaunchSave(c Context, err error) {
+	switch {
+	case errors.Is(err, webservice.ErrLaunchFormTooLarge):
+		ajax(c, err.Error(), 0)
+	case err != nil:
+		ajax(c, "save error", 0)
+	default:
+		ajax(c, "save success", 1)
+	}
+}
+
 func (a *App) ClearClient(c Context) {
-	if file.ClusterEnabled() {
+	if a.Services.Backend.ClusterEnabled() {
 		if !sessionBool(c, "isAdmin") {
 			ajax(c, "modified fail", 0)
 			return
@@ -186,14 +210,11 @@ func (a *App) ClearClient(c Context) {
 			ajax(c, "cluster configuration clears require an individual resource version", 0)
 			return
 		}
-	}
-
-	result, err := a.Services.Clients.Clear(requestIntValue(c, "id"), requestEscapedString(c, "mode"), sessionBool(c, "isAdmin"))
-	if file.ClusterEnabled() {
+		result, err := a.Services.Backend.QueueAllClientFlowResets()
 		respondClusterMutation(c, result, err)
 		return
 	}
-	if err != nil {
+	if err := a.Services.Clients.Clear(requestIntValue(c, "id"), requestEscapedString(c, "mode"), sessionBool(c, "isAdmin")); err != nil {
 		ajax(c, "modified fail", 0)
 		return
 	}
@@ -201,7 +222,7 @@ func (a *App) ClearClient(c Context) {
 }
 
 func (a *App) ChangeClientStatus(c Context) {
-	if file.ClusterEnabled() {
+	if a.Services.Backend.ClusterEnabled() {
 		action := "stop"
 		if requestBoolValue(c, "status") {
 			action = "start"
@@ -217,8 +238,8 @@ func (a *App) ChangeClientStatus(c Context) {
 }
 
 func (a *App) UpdateClient(c Context) {
-	if file.ClusterEnabled() {
-		id, err := webservice.QueueClientCommand(requestIntValue(c, "id"), requestString(c, "node"), "update_client")
+	if a.Services.Backend.ClusterEnabled() {
+		id, err := a.Services.Backend.QueueClientCommand(requestIntValue(c, "id"), requestString(c, "node"), "update_client")
 		if err != nil {
 			ajax(c, "could not queue client update", 0)
 			return
@@ -226,7 +247,6 @@ func (a *App) UpdateClient(c Context) {
 		respondQueuedCommand(c, id)
 		return
 	}
-
 	if _, err := a.Services.Clients.RequestUpdate(requestIntValue(c, "id")); err != nil {
 		switch {
 		case errors.Is(err, webservice.ErrClientOffline):
@@ -243,6 +263,21 @@ func (a *App) UpdateClient(c Context) {
 	ajax(c, "update requested", 1)
 }
 
+func (a *App) KickClient(c Context) {
+	if err := a.Services.Clients.Kick(requestIntValue(c, "id")); err != nil {
+		switch {
+		case errors.Is(err, webservice.ErrClientOffline):
+			ajax(c, "client is offline", 0)
+		case errors.Is(err, webservice.ErrClientNotFound):
+			ajax(c, "client ID not found", 0)
+		default:
+			ajax(c, "modified fail", 0)
+		}
+		return
+	}
+	ajax(c, "client kicked", 1)
+}
+
 func (a *App) DeleteClient(c Context) {
 	if a.deleteClusterObject(c, "clients") {
 		return
@@ -252,12 +287,6 @@ func (a *App) DeleteClient(c Context) {
 		ajax(c, "delete error", 0)
 		return
 	}
-	a.Emit(c, Event{
-		Name:     "client.deleted",
-		Resource: "client",
-		Action:   "delete",
-		Fields:   map[string]interface{}{"id": id},
-	})
 	ajax(c, "delete success", 1)
 }
 
@@ -274,6 +303,10 @@ func (a *App) ClientQRCode(c Context) {
 			c.RespondString(400, "missing text")
 			return
 		}
+		if errors.Is(err, webservice.ErrClientQRCodeSecretInvalid) {
+			c.RespondString(400, "invalid secret")
+			return
+		}
 		c.RespondString(500, "QR encode failed")
 		return
 	}
@@ -282,13 +315,17 @@ func (a *App) ClientQRCode(c Context) {
 
 // Directional speeds are response-only; the client's combined RateLimit remains unchanged.
 type clientRateRow struct {
-	*file.Client
+	*model.Client
+	// LaunchForm is never set: it hides the client's large field from lists,
+	// which only need HasLaunch to fetch it when a row is opened.
+	LaunchForm   string `json:",omitempty"`
+	HasLaunch    bool   `json:",omitempty"`
 	NowConn      int32
 	UploadRate   int64
 	DownloadRate int64
 }
 
-func clientRateRows(rows []*file.Client) []*clientRateRow {
+func clientRateRows(rows []*model.Client) []*clientRateRow {
 	if rows == nil {
 		return nil
 	}
@@ -299,12 +336,24 @@ func clientRateRows(rows []*file.Client) []*clientRateRow {
 		}
 		upload, download := row.CurrentRates()
 		nowConn := row.CurrentConnections()
-		snapshot, err := webservice.ClusterObjectSnapshot(row)
-		if err != nil {
-			continue
+		if row.Node != "" {
+			draft, err := webservice.ClusterObjectSnapshot(row)
+			if err != nil {
+				continue
+			}
+			row = draft
 		}
-		row = snapshot
-		result[i] = &clientRateRow{Client: row, NowConn: nowConn, UploadRate: upload, DownloadRate: download}
+		result[i] = &clientRateRow{Client: row, HasLaunch: row.LaunchForm != "", NowConn: nowConn, UploadRate: upload, DownloadRate: download}
 	}
 	return result
+}
+
+// requestOptionalBool is the value of key, or nil when the request does not
+// carry it: an edit then leaves the stored setting as it is.
+func requestOptionalBool(c Context, key string) *bool {
+	if strings.TrimSpace(c.String(key)) == "" {
+		return nil
+	}
+	v := requestBoolValue(c, key)
+	return &v
 }

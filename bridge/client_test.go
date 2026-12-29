@@ -5,10 +5,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/djylb/nps/lib/model"
+
+	"github.com/djylb/nps/bridge/legacy"
 	"github.com/djylb/nps/lib/conn"
 )
 
-func TestSetClientSelectMode(t *testing.T) {
+func TestParseSelectMode(t *testing.T) {
 	tests := []struct {
 		name    string
 		in      any
@@ -25,12 +28,12 @@ func TestSetClientSelectMode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := SetClientSelectMode(tt.in)
+			mode, err := ParseSelectMode(tt.in)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("SetClientSelectMode(%v) err=%v, wantErr=%v", tt.in, err, tt.wantErr)
+				t.Fatalf("ParseSelectMode(%v) err=%v, wantErr=%v", tt.in, err, tt.wantErr)
 			}
-			if ClientSelectMode != tt.want {
-				t.Fatalf("SetClientSelectMode(%v) mode=%v, want=%v", tt.in, ClientSelectMode, tt.want)
+			if mode != tt.want {
+				t.Fatalf("ParseSelectMode(%v) mode=%v, want=%v", tt.in, mode, tt.want)
 			}
 		})
 	}
@@ -38,13 +41,13 @@ func TestSetClientSelectMode(t *testing.T) {
 
 func TestClientGetNodeByFileRespectsGraceThenPrunesOfflineNode(t *testing.T) {
 	node := NewNode("n1", "", 6)
-	client := NewClient(1, node)
+	client := NewClient(1, node, Primary)
 
-	if err := client.AddFile("file-key", "n1"); err != nil {
-		t.Fatalf("AddFile returned error: %v", err)
+	if err := client.setNodeServices("n1", []string{"file-key"}); err != nil {
+		t.Fatalf("setNodeServices returned error: %v", err)
 	}
 
-	if got, ok := client.GetNodeByFile("file-key"); ok || got != nil {
+	if got, ok := client.nodeOfService("file-key"); ok || got != nil {
 		t.Fatalf("expected no node during grace window, got ok=%v node=%v", ok, got)
 	}
 	if count := client.NodeCount(); count != 1 {
@@ -52,7 +55,7 @@ func TestClientGetNodeByFileRespectsGraceThenPrunesOfflineNode(t *testing.T) {
 	}
 
 	client.lastConnectNano.Store(time.Now().Add(-10 * time.Second).UnixNano())
-	if got, ok := client.GetNodeByFile("file-key"); ok || got != nil {
+	if got, ok := client.nodeOfService("file-key"); ok || got != nil {
 		t.Fatalf("expected no node after grace window, got ok=%v node=%v", ok, got)
 	}
 	if count := client.NodeCount(); count != 0 {
@@ -62,12 +65,12 @@ func TestClientGetNodeByFileRespectsGraceThenPrunesOfflineNode(t *testing.T) {
 
 func TestClientGetNodeByFileReturnsOnlineNodeWithoutExternalDependency(t *testing.T) {
 	node := NewNode("n2", "", 6)
-	client := NewClient(-1, node)
+	client := NewClient(-1, node, Primary)
 
-	if err := client.AddFile("f2", "n2"); err != nil {
-		t.Fatalf("AddFile returned error: %v", err)
+	if err := client.setNodeServices("n2", []string{"f2"}); err != nil {
+		t.Fatalf("setNodeServices returned error: %v", err)
 	}
-	got, ok := client.GetNodeByFile("f2")
+	got, ok := client.nodeOfService("f2")
 	if !ok || got != node {
 		t.Fatalf("expected online node by file mapping, ok=%v got=%v", ok, got)
 	}
@@ -75,11 +78,11 @@ func TestClientGetNodeByFileReturnsOnlineNodeWithoutExternalDependency(t *testin
 
 func TestRemoveOfflineNodesRetriesBeforeRemoval(t *testing.T) {
 	node := NewNode("n3", "", 6)
-	client := NewClient(2, node)
+	client := NewClient(2, node, Primary)
 	client.lastConnectNano.Store(time.Now().Add(-10 * time.Second).UnixNano())
 	node.joinNano = time.Now().Add(-10 * time.Second).UnixNano()
 
-	for i := 0; i < retryTimeMax; i++ {
+	for i := range retryTimeMax {
 		if removed := client.RemoveOfflineNodes(true); removed != 0 {
 			t.Fatalf("attempt %d removed=%d, want 0 before retry limit", i+1, removed)
 		}
@@ -116,5 +119,73 @@ func TestNodeCloseIfSignalCurrentKeepsReplacedNode(t *testing.T) {
 	}
 	if node.GetSignal() != nil || !newSignal.IsClosed() {
 		t.Fatal("node not closed by its current signal")
+	}
+}
+
+func TestClientNodeSelectModes(t *testing.T) {
+	client := NewClient(-1, NewNode("a", "", 8), Primary)
+	client.AddNode(NewNode("b", "", 8))
+	for range 3 {
+		if n := client.GetNode(); n == nil || n.UUID != "b" {
+			t.Fatalf("Primary must stick to the last node, got %v", n)
+		}
+	}
+
+	client = NewClient(-1, NewNode("a", "", 8), RoundRobin)
+	client.AddNode(NewNode("b", "", 8))
+	seen := map[string]int{}
+	for range 4 {
+		seen[client.GetNode().UUID]++
+	}
+	if seen["a"] != 2 || seen["b"] != 2 {
+		t.Fatalf("RoundRobin rotation = %v", seen)
+	}
+	if client.LastUUID == "" {
+		t.Fatalf("the chosen node must become the last node")
+	}
+}
+
+func TestClientCheckNodeSkipsOfflineNodesInGrace(t *testing.T) {
+	node := NewNode("n4", "", 6)
+	client := NewClient(3, node, Primary)
+	if got := client.CheckNode(); got != nil {
+		t.Fatalf("an offline node in its grace window must not be chosen, got %v", got)
+	}
+	if client.NodeCount() != 1 {
+		t.Fatalf("an offline node in its grace window must be kept")
+	}
+	client.lastConnectNano.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	node.joinNano = time.Now().Add(-10 * time.Second).UnixNano()
+	if got := client.CheckNode(); got != nil || client.NodeCount() != 0 {
+		t.Fatalf("an offline node past its grace window must be removed, got %v count %d", got, client.NodeCount())
+	}
+}
+
+func TestAllowsFlag(t *testing.T) {
+	const (
+		ctl = 1 << model.KeyControl
+		pub = 1 << model.KeyPublic
+		vis = 1 << model.KeyVisitor
+	)
+	want := map[string]int{
+		legacy.WorkMain:         ctl,
+		legacy.WorkChan:         ctl | pub,
+		legacy.WorkFile:         ctl | pub,
+		legacy.WorkP2PSession:   ctl | pub,
+		legacy.WorkConfig:       ctl | pub,
+		legacy.WorkRegister:     ctl | pub,
+		legacy.WorkVisitor:      ctl | pub | vis,
+		legacy.WorkSecret:       ctl | pub | vis,
+		legacy.WorkSecretAttach: ctl | pub | vis,
+		legacy.WorkSecretLink:   ctl | pub | vis,
+		legacy.WorkP2P:          ctl | pub | vis,
+		"none":                  0,
+	}
+	for flag, mask := range want {
+		for _, kind := range []model.KeyKind{model.KeyControl, model.KeyPublic, model.KeyVisitor} {
+			if got := allowsFlag(kind, flag); got != (mask&(1<<kind) != 0) {
+				t.Errorf("allowsFlag(%d, %q) = %v", kind, flag, got)
+			}
+		}
 	}
 }

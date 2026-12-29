@@ -19,25 +19,27 @@ func TestNPCConfigLifecycle(t *testing.T) {
 		}
 		return
 	}
-	if err := file.ConfigureCluster(&reviewCommandBackend{}, "a"); err != nil {
+	db := file.New(t.TempDir())
+	if err := db.JsonDb.ConfigureCluster(&reviewCommandBackend{}, "a"); err != nil {
 		t.Fatal(err)
 	}
-	db := file.GetDb()
+	srv := New(db, Config{CoreEntry: stubEntry{}, DisconnectTimeout: 30})
+	defer srv.Close()
 	db.JsonDb.RunPath = t.TempDir()
-	Bridge = bridge.NewTunnel(&RunList, 30)
-	Bridge.OpenTask = make(chan *file.Tunnel)
+
+	srv.bridge.OpenTask = make(chan *file.Tunnel)
 	c := &file.Client{Id: 901, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
 	db.JsonDb.Clients.Store(c.Id, c)
-	Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
-	go DealBridgeTask()
-	sendOpen := func(task *file.Tunnel) { Bridge.OpenTask <- task; Bridge.OpenTask <- nil }
+	srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
+	srv.goWork("bridge test", srv.dealBridgeTask)
+	sendOpen := func(task *file.Tunnel) { srv.bridge.OpenTask <- task; srv.bridge.OpenTask <- nil }
 	t.Run("disabled-stays-disabled", func(t *testing.T) {
 		task := &file.Tunnel{Id: 902, Node: "a", NoStore: true, Client: c, Mode: "tcp", Status: true, Revision: 3, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 		if err := db.NewTask(task); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
-		if err := StopServer(task.Id); err != nil {
+		defer func() { srv.closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
+		if err := srv.StopTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
 		sendOpen(task)
@@ -51,13 +53,13 @@ func TestNPCConfigLifecycle(t *testing.T) {
 		if err := db.NewTask(task); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
-		if err := AddTask(task); err != nil {
+		defer func() { srv.closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
+		if err := srv.AddTunnel(task); err != nil {
 			t.Fatal(err)
 		}
-		previous, _ := RunList.Load(task.Id)
+		previous, _ := srv.tasks.Load(task.Id)
 		sendOpen(task)
-		current, ok := RunList.Load(task.Id)
+		current, ok := srv.tasks.Load(task.Id)
 		if !ok || current == previous {
 			t.Fatal("same-pointer NPC refresh did not rebuild runtime")
 		}
@@ -70,7 +72,7 @@ func TestNPCConfigLifecycle(t *testing.T) {
 		if err := db.UpdateTask(replacement); err != nil {
 			t.Fatal(err)
 		}
-		closeClusterTask(task.Id)
+		srv.closeClusterTask(task.Id)
 		sendOpen(task)
 		if replacement.Status {
 			t.Fatal("old OpenTask changed replacement status")
@@ -79,8 +81,8 @@ func TestNPCConfigLifecycle(t *testing.T) {
 	})
 	t.Run("old-disconnect-only-removes-old-objects", func(t *testing.T) {
 		// Keep the event queued until the replacements are registered.
-		oldBridge := Bridge
-		isolated := bridge.NewTunnel(&RunList, 30)
+		oldBridge := srv.bridge
+		isolated := bridge.NewTunnel(db, &srv.tasks, bridge.Options{CoreEntry: stubEntry{}, DisconnectTime: 30})
 		oldClient := &file.Client{Id: 910, NoStore: true, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
 		db.JsonDb.Clients.Store(oldClient.Id, oldClient)
 		oldTask := &file.Tunnel{Id: 911, Node: "a", NoStore: true, Client: oldClient, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
@@ -91,7 +93,7 @@ func TestNPCConfigLifecycle(t *testing.T) {
 		if err := db.NewHost(oldHost); err != nil {
 			t.Fatal(err)
 		}
-		isolated.Client.Store(oldClient.Id, bridge.NewClient(oldClient.Id, bridge.NewNode("old", "test", 0)))
+		isolated.Client.Store(oldClient.Id, bridge.NewClient(oldClient.Id, bridge.NewNode("old", "test", 0), bridge.Primary))
 		isolated.DelClient(oldClient.Id)
 		newClient := &file.Client{Id: 910, NoStore: true, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
 		db.JsonDb.Clients.Store(newClient.Id, newClient)
@@ -134,28 +136,30 @@ func TestNPCRefreshCannotUndoManualDecision(t *testing.T) {
 		}
 		return
 	}
-	if err := file.ConfigureCluster(&reviewCommandBackend{}, "a"); err != nil {
+	db := file.New(t.TempDir())
+	if err := db.JsonDb.ConfigureCluster(&reviewCommandBackend{}, "a"); err != nil {
 		t.Fatal(err)
 	}
-	db := file.GetDb()
+	srv := New(db, Config{CoreEntry: stubEntry{}, DisconnectTimeout: 30})
+	defer srv.Close()
 	c := &file.Client{Id: 971, Status: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
 	db.JsonDb.Clients.Store(c.Id, c)
-	Bridge = bridge.NewTunnel(&RunList, 30)
-	Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
+
+	srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
 	for i, action := range []string{"disable", "delete"} {
 		t.Run(action, func(t *testing.T) {
 			old := &file.Tunnel{Id: 972 + i, Node: "a", NoStore: true, Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 			if err := db.NewTask(old); err != nil {
 				t.Fatal(err)
 			}
-			defer closeClusterTask(old.Id)
+			defer srv.closeClusterTask(old.Id)
 			config := &file.Tunnel{Mode: "tcp", ServerIp: "127.0.0.1", Target: &file.Target{TargetStr: "127.0.0.1:9"}}
 			if action == "disable" {
-				if err := StopServer(old.Id); err != nil {
+				if err := srv.StopTunnel(old.Id); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				if err := DelTask(old.Id); err != nil {
+				if err := srv.DeleteTunnel(old.Id); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -169,7 +173,7 @@ func TestNPCRefreshCannotUndoManualDecision(t *testing.T) {
 			if refreshErr != nil {
 				t.Fatal(refreshErr)
 			}
-			restartNPCTask(next)
+			srv.restartNPCTask(next)
 			current, err := db.GetTask(old.Id)
 			if action == "delete" && err == nil {
 				t.Fatal("stale NPC clone reinserted manually deleted task")

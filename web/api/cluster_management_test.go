@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/djylb/nps/lib/cluster"
-	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/runenv"
 	"github.com/djylb/nps/lib/servercfg"
 	"github.com/djylb/nps/lib/storage"
 )
@@ -60,15 +60,16 @@ func TestClusterDatabaseSettingsCannotBeChanged(t *testing.T) {
 		}
 		return
 	}
-	if e := file.ConfigureCluster(clusterSettingsBackend{}, "a"); e != nil {
+	db := file.New(t.TempDir())
+	if e := db.JsonDb.ConfigureCluster(clusterSettingsBackend{}, "a"); e != nil {
 		t.Fatal(e)
 	}
 	t.Run("runtime rows remain detached while metadata refreshes", testClusterRowsSnapshotConcurrent)
-	common.ConfPath = t.TempDir()
+	runenv.ConfPath = t.TempDir()
 	settings := storage.Settings{Driver: "mysql", DSN: "cluster-user:private-database-password@tcp(127.0.0.1:3307)/cluster_data", Source: "env"}
 	storage.SetActive(settings)
 	cfg := &servercfg.Snapshot{Storage: servercfg.StorageConfig{Driver: settings.Driver, DSN: settings.DSN}}
-	a := NewWithOptions(cfg, Options{ConfigProvider: func() *servercfg.Snapshot { return cfg }})
+	a := NewWithOptions(cfg, Options{Store: db, ConfigProvider: func() *servercfg.Snapshot { return cfg }})
 	t.Run("read-only connection details", func(t *testing.T) {
 		c := &clusterSettingsContext{}
 		a.DatabaseConfig(c)

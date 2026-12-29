@@ -27,10 +27,10 @@ func TestPersistenceRestoresRelationships(t *testing.T) {
 		"tasks":   []byte(`[{"Id":9,"Mode":"tcp","Client":{"Id":7},"Target":{"TargetStr":"127.0.0.1:80"}}]`),
 		"hosts":   []byte(`[{"Id":11,"Host":"example.test","Client":{"Id":7}}]`),
 		"global":  []byte(`{}`)}}
-	SetPersistence(p)
-	defer SetPersistence(nil)
+
 	root := t.TempDir()
 	db := NewJsonDb(root)
+	db.SetPersistence(p)
 	db.LoadClientFromJsonFile()
 	db.LoadTaskFromJsonFile()
 	db.LoadHostFromJsonFile()
@@ -60,6 +60,7 @@ func TestPersistenceRestoresRelationships(t *testing.T) {
 		t.Fatal("database mode touched JSON files")
 	}
 	next := NewJsonDb(root)
+	next.SetPersistence(p)
 	next.LoadClientFromJsonFile()
 	next.Clients.Range(func(_, v any) bool { v.(*Client).Rate.Stop(); return true })
 	if _, ok := next.Clients.Load(8); ok {

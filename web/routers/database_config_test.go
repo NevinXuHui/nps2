@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/runenv"
 	"github.com/djylb/nps/lib/servercfg"
 	webapi "github.com/djylb/nps/web/api"
 	"github.com/gin-gonic/gin"
@@ -19,12 +19,12 @@ func TestDatabaseConfigurationSecurityAndPersistence(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	root := t.TempDir()
 	os.Mkdir(filepath.Join(root, "conf"), 0700)
-	previous := common.ConfPath
-	common.ConfPath = root
-	t.Cleanup(func() { common.ConfPath = previous })
+	previous := runenv.ConfPath
+	runenv.ConfPath = root
+	t.Cleanup(func() { runenv.ConfPath = previous })
 	cfg := &servercfg.Snapshot{Storage: servercfg.StorageConfig{Driver: "mysql", DSN: "test-user:never-return-this-password@tcp(127.0.0.1:3307)/test_database"}}
-	app := webapi.NewWithOptions(cfg, webapi.Options{ConfigProvider: func() *servercfg.Snapshot { return cfg }})
-	state := NewStateWithApp(app)
+	app := webapi.NewWithOptions(cfg, webapi.Options{Store: resetTestDB(t), ConfigProvider: func() *servercfg.Snapshot { return cfg }})
+	state := NewState(app)
 	router := gin.New()
 	group := router.Group("")
 	group.Use(func(c *gin.Context) {

@@ -1,62 +1,353 @@
 package server
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"net"
+	"net/http"
+	"runtime/pprof"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/djylb/lifecycle"
 	"github.com/djylb/nps/bridge"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/internal/coreproto/coreapi"
 	"github.com/djylb/nps/lib/conn"
+	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/index"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/logevent"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/netaddr"
+	"github.com/djylb/nps/lib/proxy"
 	"github.com/djylb/nps/lib/rate"
 	"github.com/djylb/nps/lib/servercfg"
 	"github.com/djylb/nps/lib/version"
 	"github.com/djylb/nps/server/connection"
-	"github.com/djylb/nps/server/proxy"
-	"github.com/djylb/nps/server/proxy/httpproxy"
-	"github.com/djylb/nps/server/tool"
-)
-
-var (
-	Bridge         *bridge.Bridge
-	RunList        sync.Map //map[int]interface{}
-	HttpProxyCache = index.NewAnyIntIndex()
+	"github.com/djylb/nps/server/httpproxy"
+	"github.com/djylb/nps/server/ports"
+	"github.com/djylb/shapebundle"
+	"github.com/djylb/slogx"
+	"github.com/quic-go/quic-go"
 )
 
 const pingTimeout = 15 * time.Second
 
-func init() {
-	RunList = sync.Map{}
-	tool.SetLookup(func(id int) (tool.Dialer, bool) {
-		if v, ok := RunList.Load(id); ok {
-			if svr, ok := v.(*proxy.TunnelModeServer); ok {
-				if !strings.Contains(svr.Task.Target.TargetStr, "tunnel://") {
-					return svr, true
-				}
+// ErrClosed is returned by the operations of a server that is closed.
+var ErrClosed = errors.New("server closed")
+
+// errTaskNotRunning is the error of stopping a task that does not run; the
+// web manager recognizes its text.
+var errTaskNotRunning = errors.New("task is not running")
+
+// Config holds what a Server needs beyond the store and the current
+// configuration.
+type Config struct {
+	// DisconnectTimeout is how long, in seconds, a silent client tunnel lives.
+	DisconnectTimeout int
+	// Transports are the bridge transports that listen on a port of their own.
+	Transports bridge.Transports
+	// SecureMode refuses the handshakes of npc versions that predate secure
+	// mode.
+	SecureMode bool
+	// SelectMode is how a client with several nodes picks the node of a new
+	// link.
+	SelectMode bridge.SelectMode
+	// DisableRemoteUpdate keeps the web interface from updating the server.
+	DisableRemoteUpdate bool
+	// LatestVersion returns the latest release as last known, or "" when
+	// unknown, without waiting for the network; npc older than it can be
+	// updated from the web. Nil compares with the server's own version.
+	LatestVersion func() string
+	// AllowedPorts are the ports tunnels may listen on; the zero value
+	// allows every port.
+	AllowedPorts ports.Allowed
+	// Identity is the certificate of the bridge and the encrypted links, and
+	// the key of the web login.
+	Identity *crypt.Identity
+	// AccessLog, if set, is called with every request to the domain proxy
+	// when it ends, whatever the log level (httpproxy.HttpProxy.AccessLog).
+	AccessLog func(httpproxy.AccessRecord)
+	// CoreEntry is the new protocol on the bridge ports.
+	CoreEntry coreapi.Entry
+	// ShapingStatus reports the source of the shaping bundle for the
+	// dashboard; nil when shaping_url and shaping_file are not set.
+	ShapingStatus ShapingStatusFunc
+	// ShapingReload fetches or reads the shaping bundle now; nil with
+	// ShapingStatus.
+	ShapingReload func(context.Context) error
+}
+
+// ShapingStatusFunc returns the kind of the shaping source ("url" or
+// "file") and what it last did.
+type ShapingStatusFunc func() (kind string, st shapebundle.Status)
+
+// Server is a running nps: the bridge the clients connect to, the tasks it
+// serves, the web manager and the background work around them. Start starts
+// it, Close stops it and waits for everything it started.
+type Server struct {
+	db         *file.DbUtils
+	bridge     *bridge.Bridge
+	tasks      sync.Map // task id -> proxy.Service, or nil for a task without a listener
+	hostCache  *httpproxy.Plans
+	transports bridge.Transports
+	ports      ports.Allowed
+	identity   *crypt.Identity
+	noUpdate   bool // remote update is disabled
+	accessLog  func(httpproxy.AccessRecord)
+	updating   atomic.Bool // an update runs
+
+	notFoundOnce sync.Once
+	notFoundSrv  *httpproxy.NotFound
+
+	webHandler   atomic.Pointer[webHandlerBox]
+	ipRegHandler http.Handler
+	web          *WebServer
+	webhook      webhookState
+	appliers     configAppliers
+	dash         dashboard
+	shaping      ShapingStatusFunc
+	shapingNow   func(context.Context) error
+
+	// scope runs the background work of the server and owns what Close
+	// stops, closed in reverse order of registration: the web manager and
+	// the registration page, then the tasks, then the bridge, then the
+	// webhook. The first task that fails closes it.
+	scope   *lifecycle.Scope
+	started atomic.Bool
+}
+
+// New returns a server of the entries in db; nothing runs before Start.
+func New(db *file.DbUtils, cfg Config) *Server {
+	s := &Server{
+		db:         db,
+		hostCache:  httpproxy.NewPlans(),
+		transports: cfg.Transports,
+		ports:      cfg.AllowedPorts,
+		identity:   cfg.Identity,
+		noUpdate:   cfg.DisableRemoteUpdate,
+		accessLog:  cfg.AccessLog,
+		shaping:    cfg.ShapingStatus,
+		shapingNow: cfg.ShapingReload,
+		// Once the server stops, its work may end with any error.
+		scope: lifecycle.New(context.Background(), lifecycle.CancelOnError().Expected(func(error) bool { return true })),
+	}
+	s.bridge = bridge.NewTunnel(db, &s.tasks, bridge.Options{
+		MaxNodeServices: servercfg.Current().Runtime.SessionMaxServices,
+		DisconnectTime:  cfg.DisconnectTimeout,
+		SecureMode:      cfg.SecureMode,
+		SelectMode:      cfg.SelectMode,
+		AllowedPorts:    cfg.AllowedPorts,
+		Cert:            cfg.Identity.TLSCert(),
+		CoreEntry:       cfg.CoreEntry,
+		LatestVersion:   cfg.LatestVersion,
+	})
+	db.OnEntriesChanged(s.bridge.EntriesChanged)
+	s.bridge.SetTunnelLookup(s.lookupTunnel)
+	s.bridge.SetFallback(domainFallback{s})
+	// registered first, so closed last
+	_, _ = s.scope.Add(closerFunc(func() { s.ApplyWebhook(servercfg.WebhookConfig{}) }))
+	s.own(s.bridge)
+	_, _ = s.scope.Add(closerFunc(s.closeTasks))
+	return s
+}
+
+// domainFallback is the target of a bridge connection that is neither
+// protocol's: the running domain proxy, or, with none, the plain 404 of an
+// unknown site, so that no probe of a bridge port is left without an answer.
+type domainFallback struct{ s *Server }
+
+func (f domainFallback) proxy(fn func(*httpproxy.HttpProxy) bool) bool {
+	served := false
+	f.s.tasks.Range(func(_, v any) bool {
+		if hp, ok := v.(*httpproxy.HttpProxy); ok {
+			served = fn(hp)
+			return !served
+		}
+		return true
+	})
+	return served
+}
+
+// ServeFallback implements bridge.Fallback.
+func (f domainFallback) ServeFallback(c net.Conn, state *tls.ConnectionState) bool {
+	if f.proxy(func(hp *httpproxy.HttpProxy) bool { return hp.ServeFallback(c, state) }) {
+		return true
+	}
+	return f.s.notFound().ServeFallback(c, state)
+}
+
+// ServeHTTP3 implements bridge.Fallback.
+func (f domainFallback) ServeHTTP3(qc *quic.Conn, wrap func(http.Handler) http.Handler) bool {
+	return f.proxy(func(hp *httpproxy.HttpProxy) bool { return hp.ServeHTTP3(qc, wrap) })
+}
+
+// FallbackCert implements bridge.Fallback.
+func (f domainFallback) FallbackCert(hello *tls.ClientHelloInfo) (cert *tls.Certificate, err error) {
+	f.proxy(func(hp *httpproxy.HttpProxy) bool {
+		cert, err = hp.FallbackCert(hello)
+		return cert != nil
+	})
+	return cert, err
+}
+
+// notFound is the answer of a node without a domain proxy, started on first
+// use and closed with the server.
+func (s *Server) notFound() *httpproxy.NotFound {
+	s.notFoundOnce.Do(func() {
+		s.notFoundSrv = httpproxy.NewNotFound(httpproxy.LoadFallback404(servercfg.Current().Proxy.Fallback404File))
+		if !s.own(s.notFoundSrv) {
+			_ = s.notFoundSrv.Close()
+		}
+	})
+	return s.notFoundSrv
+}
+
+// Store returns the store of the entries the server serves.
+func (s *Server) Store() *file.DbUtils { return s.db }
+
+// Identity returns the certificate and login key of the server.
+func (s *Server) Identity() *crypt.Identity { return s.identity }
+
+// Bridge returns the bridge of the server.
+func (s *Server) Bridge() *bridge.Bridge { return s.bridge }
+
+// lookupTunnel finds the running tunnel that tunnel:// targets of id reach.
+func (s *Server) lookupTunnel(id int) (bridge.TunnelDialer, bool) {
+	if v, ok := s.tasks.Load(id); ok {
+		if svr, ok := v.(*proxy.TunnelModeServer); ok {
+			if !strings.Contains(svr.Task.View().Target.TargetStr, "tunnel://") {
+				return svr, true
 			}
 		}
-		return nil, false
+	}
+	return nil, false
+}
+
+// Start opens the bridge listeners, starts the tasks of the store, the web
+// manager and the background work. It returns the first error that keeps
+// nps from starting; Close then releases what was started. A failure after
+// that, of the web manager or of a bridge listener, stops the server: Done
+// is closed and Close returns the failure. The server also stops when ctx
+// is done.
+func (s *Server) Start(ctx context.Context) error {
+	if !s.started.CompareAndSwap(false, true) {
+		return errors.New("server already started")
+	}
+	stop := context.AfterFunc(ctx, func() { s.scope.Close(context.Cause(ctx)) })
+	if _, err := s.scope.Add(closerFunc(func() { stop() })); err != nil {
+		return ErrClosed
+	}
+	cfg := servercfg.Current()
+	s.startIPRegister(cfg)
+	startP2P(s.bridge, cfg)
+	if err := s.bridge.StartTunnel(s.transports); err != nil {
+		return fmt.Errorf("start bridge: %w", err)
+	}
+	b := s.bridge
+	s.goTask("bridge", func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-b.Done():
+			return b.Cause()
+		}
+	})
+	s.goWork("bridge requests", s.dealBridgeTask)
+	s.ApplyWebhook(cfg.Webhook)
+	s.goWork("client flow", s.dealClientFlow)
+	if minute := cfg.Runtime.FlowStoreInterval; minute > 0 {
+		s.goWork("flow store", func(ctx context.Context) { s.flowSession(ctx, time.Minute*time.Duration(minute)) })
+	}
+	s.initDashboardData()
+	if s.db.JsonDb.ClusterEnabled() {
+		s.db.JsonDb.SetClusterHooks(s.clusterTaskHooks())
+	}
+	s.initFromDb()
+	s.goWork("offline listeners", s.offlineWorker)
+	if s.db.JsonDb.ClusterEnabled() {
+		s.goWork("cluster", s.clusterWorker)
+	}
+	_ = s.AddTunnel(&model.Tunnel{Port: 0, Mode: "httpHostServer", Status: true})
+	web := NewWebServer(s)
+	if !s.own(web) {
+		return ErrClosed
+	}
+	s.web = web
+	s.goTask("web manager", func(context.Context) error { return web.Start() })
+	return nil
+}
+
+// Done is closed when the server starts stopping: by Close, by the end of
+// the context given to Start, or by a failure after Start.
+func (s *Server) Done() <-chan struct{} { return s.scope.Done() }
+
+// Close stops the server and returns once every goroutine it started has
+// returned. It first stops accepting management and registration requests,
+// then closes the tasks, then the bridge with its clients, then the webhook.
+// It returns the failure that stopped the server, if one did.
+func (s *Server) Close() error {
+	if s.bridge != nil {
+		s.bridge.Drain()
+	}
+	s.scope.Close(nil)
+	return s.scope.Wait(context.Background())
+}
+
+// goTask runs fn until the server stops; an error of fn stops the server.
+// Once the server is stopping it does not run fn.
+func (s *Server) goTask(name string, fn func(ctx context.Context) error) bool {
+	return s.scope.Go(name, fn) == nil
+}
+
+// goWork runs fn, which reports no failure, like goTask.
+func (s *Server) goWork(name string, fn func(ctx context.Context)) bool {
+	return s.goTask(name, func(ctx context.Context) error { fn(ctx); return nil })
+}
+
+// closeTasks stops every running task.
+func (s *Server) closeTasks() {
+	s.tasks.Range(func(key, value any) bool {
+		s.tasks.CompareAndDelete(key, value)
+		if svr, ok := value.(proxy.Service); ok {
+			_ = svr.Close()
+		}
+		return true
 	})
 }
 
-// InitFromDb init task from db
-func InitFromDb() {
+// own has Close close c, after what is owned later and before what is owned
+// earlier; its error is not a failure of the server. Once the server is
+// stopping, own closes c and reports false.
+func (s *Server) own(c io.Closer) bool {
+	_, err := s.scope.Add(closerFunc(func() { _ = c.Close() }))
+	return err == nil
+}
+
+// closerFunc is an io.Closer that runs f.
+type closerFunc func()
+
+func (f closerFunc) Close() error {
+	f()
+	return nil
+}
+
+// initFromDb starts the enabled tasks of the store.
+func (s *Server) initFromDb() {
 	cfg := servercfg.Current()
 	if cfg.Feature.AllowLocalProxy {
-		db := file.GetDb()
-		if _, err := db.GetClient(-1); err != nil {
-			local := new(file.Client)
+		if _, err := s.db.GetClient(-1); err != nil {
+			local := new(model.Client)
 			local.Id = -1
 			local.Remark = "Local Proxy"
 			local.Addr = "127.0.0.1"
-			local.Cnf = new(file.Config)
-			local.Flow = new(file.Flow)
+			local.Cnf = new(model.Config)
+			local.Flow = new(model.Flow)
 			local.Flow.MarkClient()
 			local.Rate = rate.NewRate(0)
 			local.Rate.Start()
@@ -65,130 +356,124 @@ func InitFromDb() {
 			local.ConfigConnAllow = true
 			local.Version = version.VERSION
 			local.VerifyKey = "localproxy"
-			db.JsonDb.Clients.Store(local.Id, local)
-			logs.Info("Auto create local proxy client.")
+			s.db.JsonDb.Clients.Store(local.Id, local)
+			log.Info("local proxy client created")
 		}
 	}
 
-	if file.ClusterEnabled() {
-		file.GetDb().JsonDb.Hosts.Range(func(_, v any) bool {
-			h := v.(*file.Host)
-			if file.ClusterOwns(h.Node) {
-				h.Lock()
-				h.AppliedRevision = h.Revision
-				h.Unlock()
-			}
-			return true
-		})
-	}
-	//Add a public password
-	if vkey := cfg.Runtime.PublicVKey; vkey != "" {
-		c := file.NewClient(vkey, true, true)
-		_ = file.GetDb().NewClient(c)
-		RunList.Store(c.Id, nil)
-		//RunList[c.Id] = nil
-	}
+	s.addKeyClients(cfg.Runtime.PublicVKey, cfg.Runtime.VisitorVKey)
 	//Initialize services in server-side files
-	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		if file.ClusterEnabled() && file.ClusterOwns(value.(*file.Tunnel).Node) {
-			applyClusterTask(value.(*file.Tunnel))
-		} else if value.(*file.Tunnel).Status && file.ClusterOwns(value.(*file.Tunnel).Node) {
-			_ = AddTask(value.(*file.Tunnel))
+	s.db.JsonDb.Tasks.Range(func(key, value any) bool {
+		t := value.(*model.Tunnel)
+		if t.Status {
+			if t.OpenProxy(t.Client, s.db.GetGlobal()) {
+				log.Warn("open proxy: no authentication and no source whitelist", "tunnel", t.Id, "port", t.Port, "mode", t.Mode)
+			}
+			_ = s.AddTunnel(t)
 		}
 		return true
 	})
 }
 
-// DealBridgeTask get bridge command
-func DealBridgeTask() {
-	cfg := servercfg.Current()
+// addKeyClients creates the unstored clients of the public and visitor keys.
+func (s *Server) addKeyClients(public, visitor string) {
+	if public != "" {
+		s.addKeyClient(public, model.KeyPublic)
+	}
+	// the public key can already do all that the visitor key can
+	if visitor != "" && visitor != public {
+		s.addKeyClient(visitor, model.KeyVisitor)
+	}
+}
+
+func (s *Server) addKeyClient(vkey string, kind model.KeyKind) {
+	c := model.NewClient(vkey, true, true)
+	c.KeyKind = kind
+	if err := s.db.NewClient(c); err != nil {
+		log.Warn("public_vkey or visitor_vkey ignored, use a key of its own", "err", err)
+		return
+	}
+	s.tasks.Store(c.Id, nil)
+}
+
+// replaceKeyClients swaps the key clients for those of the keys now
+// configured; sessions of a removed key end.
+func (s *Server) replaceKeyClients(public, visitor string) {
+	var old []int
+	s.db.JsonDb.Clients.Range(func(_, v any) bool {
+		if c := v.(*model.Client); c.KeyKind != model.KeyControl {
+			old = append(old, c.Id)
+		}
+		return true
+	})
+	for _, id := range old {
+		_ = s.db.DelClient(id)
+		s.tasks.Delete(id)
+		s.bridge.DelClient(id)
+	}
+	s.addKeyClients(public, visitor)
+}
+
+// routePruneInterval is how often departed nodes lose their routes.
+const routePruneInterval = 2 * time.Second
+
+// dealBridgeTask handles the requests of the bridge until the server stops.
+func (s *Server) dealBridgeTask(ctx context.Context) {
+	prune := time.NewTicker(routePruneInterval)
+	defer prune.Stop()
+	b := s.bridge
 	for {
 		select {
-		case h := <-Bridge.OpenHost:
+		case <-ctx.Done():
+			return
+		case <-prune.C:
+			b.PruneRoutes(func(id int) { _ = s.DeleteTunnel(id) }, s.delHost)
+		case h := <-b.OpenHost:
 			if h != nil {
-				HttpProxyCache.Remove(h.Id)
+				s.hostCache.Remove(h.Id)
 			}
-		case t := <-Bridge.OpenTask:
-			restartNPCTask(t)
-		case t := <-Bridge.CloseTask:
-			closeNPCTask(t)
-		case snapshot := <-Bridge.CloseClient:
-			cleanupDisconnectedClient(snapshot)
-		//case tunnel := <-Bridge.OpenTask:
-		//	_ = StartTask(tunnel.Id)
-		case s := <-Bridge.SecretChan:
-			if s != nil {
-				logs.Trace("New secret connection, addr %v", s.Conn.Conn.RemoteAddr())
-				if t := file.GetDb().GetTaskByMd5Password(s.Password); t != nil {
-					if t.Status {
-						allowLocalProxy := cfg.Feature.AllowLocalProxy
-						allowSecretLink := cfg.Feature.AllowSecretLink
-						allowSecretLocal := cfg.Feature.AllowSecretLocal
-						go func() {
-							_ = proxy.NewSecretServer(Bridge, t, allowLocalProxy, allowSecretLink, allowSecretLocal).HandleSecret(s.Conn)
-						}()
-					} else {
-						_ = s.Conn.Close()
-						logs.Trace("This key %s cannot be processed,status is close", s.Password)
+		case t := <-b.OpenTask:
+			s.restartNPCTask(t)
+		case t := <-b.CloseTask:
+			s.closeNPCTask(t)
+		case id := <-b.CloseClient:
+			b.CloseIfDisconnected(id, func() {
+				s.deleteClientEntries(id, true)
+				if v, ok := s.db.JsonDb.Clients.Load(id); ok {
+					if v.(*model.Client).NoStore {
+						_ = s.db.DelClient(id)
 					}
-				} else {
-					logs.Trace("This key %s cannot be processed", s.Password)
-					_ = s.Conn.Close()
 				}
-			}
+			})
 		}
 	}
 }
 
-// StartNewServer start a new server
-func StartNewServer(cnf *file.Tunnel, bridgeDisconnect int) {
-	cfg := servercfg.Current()
-	Bridge = bridge.NewTunnel(&RunList, bridgeDisconnect)
-	startP2P(Bridge, cfg)
-	go func() {
-		if err := Bridge.StartTunnel(); err != nil {
-			logs.Error("start server bridge error %v", err)
-			os.Exit(1)
-		}
-	}()
-	go DealBridgeTask()
-	go dealClientFlow()
-	if minute := cfg.Runtime.FlowStoreInterval; minute > 0 {
-		go flowSession(time.Minute * time.Duration(minute))
-	}
-	InitDashboardData()
-	// RunList owns the server; stopping the task closes it.
-	//noinspection GoResourceLeak
-	if svr := NewMode(Bridge, cnf); svr != nil {
-		if err := svr.Start(); err != nil {
-			logs.Error("%v", err)
-		}
-		RunList.Store(cnf.Id, svr)
-		//RunList[cnf.Id] = svr
-	} else {
-		logs.Error("Incorrect startup mode %s", cnf.Mode)
-	}
-}
-
-func dealClientFlow() {
+func (s *Server) dealClientFlow(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
-		dealClientData()
+	for {
+		select {
+		case <-ticker.C:
+			s.dealClientData()
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
-func PingClient(id int, addr string) int {
+// PingClient measures the round trip to client id, -1 when it fails.
+func (s *Server) PingClient(id int, addr string) int {
 	if id <= 0 {
 		return 0
 	}
-	link := conn.NewLink("ping", "", false, false, addr, false)
+	link := conn.NewLink(conn.LinkPing, "", false, false, addr, false)
 	link.Option.NeedAck = true
 	link.Option.Timeout = pingTimeout
 	start := time.Now()
-	target, err := Bridge.SendLinkInfo(id, link, nil)
+	target, err := s.bridge.Session(id).OpenLink(link, 0)
 	if err != nil {
-		logs.Warn("get connection from client Id %d error %v", id, err)
+		log.Warn("ping client failed", "client", id, "err", err)
 		return -1
 	}
 	rtt := int(time.Since(start).Milliseconds())
@@ -196,366 +481,492 @@ func PingClient(id int, addr string) int {
 	return rtt
 }
 
-// NewMode new a server by mode name
-func NewMode(Bridge *bridge.Bridge, c *file.Tunnel) proxy.Service {
+// newMode returns the service of task c's mode, nil for an unknown mode.
+func (s *Server) newMode(c *model.Tunnel) proxy.Service {
 	var service proxy.Service
 	cfg := servercfg.Current()
 	allowLocalProxy := cfg.Feature.AllowLocalProxy
+	b := s.bridge
 	switch c.Mode {
 	case "tcp", "file":
-		service = proxy.NewTunnelModeServer(proxy.ProcessTunnel, Bridge, c, allowLocalProxy)
+		service = proxy.NewTunnelModeServer(proxy.ProcessTunnel, b, c, allowLocalProxy)
 	case "mixProxy", "socks5", "httpProxy":
-		service = proxy.NewTunnelModeServer(proxy.ProcessMix, Bridge, c, allowLocalProxy)
-		//service = proxy.NewSock5ModeServer(Bridge, c)
-		//service = proxy.NewTunnelModeServer(proxy.ProcessHttp, Bridge, c)
+		service = proxy.NewTunnelModeServer(proxy.ProcessMix, b, c, allowLocalProxy)
 	case "tcpTrans":
-		service = proxy.NewTunnelModeServer(proxy.HandleTrans, Bridge, c, allowLocalProxy)
+		service = proxy.NewTunnelModeServer(proxy.HandleTrans, b, c, allowLocalProxy)
 	case "udp":
-		service = proxy.NewUdpModeServer(Bridge, c, allowLocalProxy)
-	case "webServer":
-		startClusterWorker()
-		InitFromDb()
-		startOfflineListenerWorker()
-		t := &file.Tunnel{
-			Port:   0,
-			Mode:   "httpHostServer",
-			Status: true,
-		}
-		_ = AddTask(t)
-		service = NewWebServer(Bridge)
+		service = proxy.NewUdpModeServer(b, c, allowLocalProxy)
 	case "httpHostServer":
-		httpPort := connection.HttpPort
-		httpsPort := connection.HttpsPort
-		http3Port := connection.Http3Port
+		httpPort := connection.Network().HTTPProxyPort
+		httpsPort := connection.Network().HTTPSProxyPort
+		http3Port := connection.Network().HTTP3ProxyPort
 		// http cache settings are currently unused.
 		addOrigin := cfg.Proxy.AddOriginHeader
 		httpOnlyPass := cfg.Auth.HTTPOnlyPass
-		service = httpproxy.NewHttpProxy(Bridge, c, httpPort, httpsPort, http3Port, httpOnlyPass, addOrigin, allowLocalProxy, HttpProxyCache)
+		hp := httpproxy.NewHttpProxy(s.db, b, c, httpPort, httpsPort, http3Port, httpOnlyPass, addOrigin, allowLocalProxy, s.hostCache)
+		hp.AccessLog = s.accessLog
+		service = hp
 	}
 	return service
 }
 
-// StopServer stop server
-func StopServer(id int) error {
-	taskLifecycleMu.Lock()
-	t, err := file.GetDb().GetTask(id)
-	if err != nil {
-		taskLifecycleMu.Unlock()
+// StopTunnel stops task id and marks it stopped in the store.
+func (s *Server) StopTunnel(id int) error {
+	if t, err := s.db.GetTask(id); err != nil {
 		return err
+	} else {
+		if s.db.JsonDb.ClusterEnabled() && !t.NoStore {
+			return s.setClusterTaskStatus(id, false)
+		}
+		s.db.JsonDb.TaskLifecycleMu.Lock()
+		defer s.db.JsonDb.TaskLifecycleMu.Unlock()
+		t.Lock()
+		t.Status = false
+		t.WaitingClient = false
+		t.RunStatus = false
+		t.Unlock()
+		if !t.NoStore {
+			if err := s.db.UpdateTask(t); err != nil {
+				return err
+			}
+		}
+		s.bridge.RevokeSecretTunnel(id)
+		v, ok := s.tasks.Load(id)
+		if !ok {
+			if t.NoStore {
+				return nil
+			}
+			return errTaskNotRunning
+		}
+		var err error
+		if svr, ok := v.(proxy.Service); ok {
+			err = svr.Close()
+		}
+		s.tasks.CompareAndDelete(id, v)
+		if err != nil {
+			slogx.Emit(context.Background(), log, &logevent.TunnelStopped, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "reason", "close_failed", "err", err)
+		} else {
+			slogx.Emit(context.Background(), log, &logevent.TunnelStopped, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "reason", "stopped")
+		}
 	}
-	if file.ClusterEnabled() && !t.NoStore {
-		taskLifecycleMu.Unlock()
-		return setClusterTaskStatus(id, false)
-	}
-	defer taskLifecycleMu.Unlock()
-	t.Lock()
-	t.Status = false
-	t.WaitingClient = false
-	t.RunStatus = false
-	t.Unlock()
-	logs.Info("close port %d,remark %s,client id %d,task id %d", t.Port, t.Remark, t.ClientSnapshot().Id, t.Id)
-	closeTaskLocked(id)
-	return file.GetDb().UpdateTask(t)
+	return nil
 }
 
-// AddTask add task. Services that own a listening socket bind it before
-// AddTask returns, so address errors are reported to the caller. NPC-dependent
-// entries wait without binding while their client is absent from the bridge.
-func AddTask(t *file.Tunnel) error {
-	taskLifecycleMu.Lock()
-	defer taskLifecycleMu.Unlock()
-	err := addTaskLocked(t)
-	if err != nil {
-		setTaskRuntime(t, false, false, err)
-	}
-	return err
+// AddTunnel starts task t. Services that own a listening socket bind it
+// before AddTunnel returns, so address errors are reported to the caller and
+// a later StopTunnel always finds the running instance.
+func (s *Server) AddTunnel(t *model.Tunnel) error {
+	s.db.JsonDb.TaskLifecycleMu.Lock()
+	defer s.db.JsonDb.TaskLifecycleMu.Unlock()
+	return s.addTaskLocked(t)
 }
-
-func addTaskLocked(t *file.Tunnel) error {
-	if t.Id > 0 && !file.ClusterOwns(t.Node) {
+func (s *Server) addTaskLocked(t *model.Tunnel) (result error) {
+	if !s.db.JsonDb.ClusterOwns(t.Node) {
 		return nil
 	}
-	if current, ok := file.GetDb().JsonDb.Tasks.Load(t.Id); t.Id > 0 && (!ok || current != t) {
+	if cur, ok := s.db.JsonDb.Tasks.Load(t.Id); t.Id > 0 && (!ok || cur != t) {
 		return nil
 	}
-	t.RLock()
-	enabled := t.Status
-	t.RUnlock()
-	if !enabled {
-		return nil
-	}
-	if taskNeedsClient(t) && !taskClientOnline(t) {
-		closeTaskLocked(t.Id)
+	if taskNeedsClient(t) && !s.taskClientOnline(t) {
+		s.closeTaskLocked(t.Id)
 		setTaskRuntime(t, false, true, nil)
 		return nil
 	}
-	if existing, ok := RunList.Load(t.Id); ok {
+	defer func() { setTaskRuntime(t, s.TunnelRunning(t.Id), false, result) }()
+	if existing, ok := s.tasks.Load(t.Id); ok {
 		switch service := existing.(type) {
 		case *proxy.TunnelModeServer:
 			if service.Task == t {
-				setTaskRuntime(t, true, false, nil)
 				return nil
 			}
 		case *proxy.UdpModeServer:
 			if service.Task == t {
-				setTaskRuntime(t, true, false, nil)
 				return nil
 			}
 		}
-		closeTaskLocked(t.Id)
+		s.closeTaskLocked(t.Id)
 	}
-	if t.Mode == "secret" || t.Mode == "p2p" {
-		logs.Info("secret task %s start ", t.Remark)
-		RunList.Store(t.Id, nil)
+
+	select {
+	case <-s.scope.Done():
+		return ErrClosed
+	default:
+	}
+	mode := t.View().Mode
+	if mode == "secret" || mode == "p2p" || (mode == "file" && t.Port == 0) {
+		// The bridge serves secret tasks; grants resolved under the
+		// task's earlier settings end.
+		s.bridge.RevokeSecretTunnel(t.Id)
+		s.tasks.Store(t.Id, nil)
+		slogx.Emit(context.Background(), log, &logevent.TunnelStarted, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t))
 		return nil
 	}
-	if b := tool.TestTunnelPort(t); !b && t.Mode != "httpHostServer" {
-		logs.Error("taskId %d start error port %d open failed", t.Id, t.Port)
+	if t.IsVirtualBackend() {
+		// A virtual backend is what a client's session reports and listens
+		// nowhere, whatever port the record carries; a tunnel to it is a tcp
+		// tunnel with the target service://<id>.
+		log.Debug("virtual backend not started: it has no listener", "tunnel", t.Id, "client", clientID(t))
+		return nil
+	}
+	if b := s.ports.TestTunnelPort(t); !b && mode != "httpHostServer" {
+		slogx.Emit(context.Background(), log, &logevent.ListenFailed, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "port", t.Port, "reason", "in_use")
 		return errors.New("the port open error")
 	}
-	svr := NewMode(Bridge, t)
+	svr := s.newMode(t)
 	if svr == nil {
-		return errors.New("the mode is not correct")
+		err := errors.New("the mode is not correct")
+		log.Error("tunnel not started", "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "mode", mode, "err", err)
+		return err
 	}
-	if b, ok := svr.(proxy.Binder); ok {
+	b, binds := svr.(proxy.Binder)
+	if binds {
 		if err := b.Bind(); err != nil {
-			logs.Error("taskId %d start error port %d open failed: %v", t.Id, t.Port, err)
+			slogx.Emit(context.Background(), log, &logevent.ListenFailed, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "listen", tunnelListen(t), "reason", logevent.NetReason(err), "err", err)
 			return err
 		}
+		carrier := "tcp"
+		if mode == "udp" {
+			carrier = "udp"
+		}
+		slogx.Emit(context.Background(), log, &logevent.Listening, "route", tunnelRoute(t), "listen", tunnelListen(t), "carrier", carrier, "tls", false)
 	}
-	if old, loaded := RunList.Swap(t.Id, svr); loaded {
+	if old, loaded := s.tasks.Swap(t.Id, svr); loaded {
 		if oldSvr, ok := old.(proxy.Service); ok {
 			_ = oldSvr.Close()
 		}
 	}
-	setTaskRuntime(t, true, false, nil)
-	logs.Info("tunnel task %s start mode：%s port %d", t.Remark, t.Mode, t.Port)
-	go func() {
-		if err := svr.Start(); err != nil && !errors.Is(err, proxy.ErrServerClosed) {
-			logs.Error("taskId %d start error %v", t.Id, err)
-			taskLifecycleMu.Lock()
-			if RunList.CompareAndDelete(t.Id, svr) {
-				setTaskRuntime(t, false, false, err)
+	if mode != "httpHostServer" {
+		slogx.Emit(context.Background(), log, &logevent.TunnelStarted, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t))
+	}
+	// The labels name the task in stack dumps and tracebacks of everything
+	// the server starts.
+	labels := pprof.Labels("task", strconv.Itoa(t.Id), "mode", mode, "client", strconv.Itoa(clientID(t)))
+	if !s.goWork("task "+strconv.Itoa(t.Id), func(ctx context.Context) {
+		pprof.Do(ctx, labels, func(context.Context) {
+			if err := svr.Start(); err != nil && !errors.Is(err, proxy.ErrServerClosed) {
+				if binds {
+					// the socket is open already: serving stopped
+					slogx.Emit(context.Background(), log, &logevent.TunnelStopped, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "reason", logevent.NetReason(err), "err", err)
+				} else if !errors.Is(err, httpproxy.ErrBind) {
+					// a listener that did not open was reported where it failed
+					log.Error("domain proxy stopped", "reason", logevent.NetReason(err), "err", err)
+				}
+				s.tasks.CompareAndDelete(t.Id, svr)
+				_ = svr.Close()
 			}
-			_ = svr.Close()
-			taskLifecycleMu.Unlock()
-		}
-	}()
+		})
+	}) {
+		s.tasks.CompareAndDelete(t.Id, svr)
+		_ = svr.Close()
+		return ErrClosed
+	}
 	return nil
 }
 
-// StartTask start task
-func StartTask(id int) error {
-	taskLifecycleMu.Lock()
-	t, err := file.GetDb().GetTask(id)
+func clientID(t *model.Tunnel) int {
+	if t.Client == nil {
+		return 0
+	}
+	return t.Client.Id
+}
+
+// TunnelRunning reports whether task id runs.
+func (s *Server) TunnelRunning(id int) bool {
+	_, ok := s.tasks.Load(id)
+	return ok
+}
+
+// StartTunnel starts task id of the store and marks it started.
+func (s *Server) StartTunnel(id int) error {
+	t, err := s.db.GetTask(id)
 	if err != nil {
-		taskLifecycleMu.Unlock()
 		return err
 	}
-	if file.ClusterEnabled() && !t.NoStore {
-		taskLifecycleMu.Unlock()
-		return setClusterTaskStatus(id, true)
+	if s.db.JsonDb.ClusterEnabled() && !t.NoStore {
+		return s.setClusterTaskStatus(id, true)
 	}
-	defer taskLifecycleMu.Unlock()
+	s.db.JsonDb.TaskLifecycleMu.Lock()
+	defer s.db.JsonDb.TaskLifecycleMu.Unlock()
 	t.Lock()
-	wasEnabled := t.Status
+	was := t.Status
 	t.Status = true
 	t.Unlock()
-	if err = addTaskLocked(t); err != nil {
+	if err = s.addTaskLocked(t); err != nil {
 		t.Lock()
-		t.Status = wasEnabled
+		t.Status = was
 		t.Unlock()
-		setTaskRuntime(t, false, false, err)
 		return err
 	}
-	return file.GetDb().UpdateTask(t)
+	if t.NoStore {
+		return nil
+	}
+	return s.db.UpdateTask(t)
 }
 
-// DelTask delete task
-func DelTask(id int) error {
-	taskLifecycleMu.Lock()
-	t, err := file.GetDb().GetTask(id)
-	if err != nil {
-		taskLifecycleMu.Unlock()
-		return err
+// DeleteTunnel stops task id and removes it from the store.
+func (s *Server) DeleteTunnel(id int) error {
+	if t, e := s.db.GetTask(id); e == nil && s.db.JsonDb.ClusterEnabled() && !t.NoStore {
+		return s.db.DelTask(id)
 	}
-	if file.ClusterEnabled() && !t.NoStore {
-		taskLifecycleMu.Unlock()
-		return file.GetDb().DelTask(id)
+	s.db.JsonDb.TaskLifecycleMu.Lock()
+	defer s.db.JsonDb.TaskLifecycleMu.Unlock()
+	if _, running := s.tasks.Load(id); running {
+		s.closeTaskLocked(id)
+		if t, e := s.db.GetTask(id); e == nil {
+			if !t.NoStore {
+				t.Modify(func(t *model.Tunnel) { t.Status = false })
+				s.db.TunnelChanged(t)
+			}
+			slogx.Emit(context.Background(), log, &logevent.TunnelStopped, "route", tunnelRoute(t), "tunnel", t.Id, "client", clientID(t), "reason", "deleted")
+		}
 	}
-	defer taskLifecycleMu.Unlock()
-	closeTaskLocked(id)
-	return file.GetDb().DelTask(id)
+	s.bridge.RevokeSecretTunnel(id)
+	return s.db.DelTask(id)
 }
 
-// DelTunnelAndHostByClientId delete all host and tasks by client id
-func DelTunnelAndHostByClientId(clientId int, justDelNoStore bool) {
+// DeleteClientResources removes all tasks and domain entries of client id.
+func (s *Server) DeleteClientResources(id int) { s.deleteClientEntries(id, false) }
+
+// deleteClientEntries removes the tasks and domain entries of client
+// clientId, only the unstored ones if justDelNoStore.
+func (s *Server) deleteClientEntries(clientId int, justDelNoStore bool) {
 	var ids []int
-	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		v := value.(*file.Tunnel)
+	s.db.JsonDb.Tasks.Range(func(key, value any) bool {
+		v := value.(*model.Tunnel)
 		if justDelNoStore && !v.NoStore {
 			return true
 		}
-		if v.ClientSnapshot().Id == clientId {
+		if v.Client.Id == clientId {
 			ids = append(ids, v.Id)
 		}
 		return true
 	})
 	for _, id := range ids {
-		_ = DelTask(id)
+		_ = s.DeleteTunnel(id)
 	}
 	ids = ids[:0]
-	file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
-		v := value.(*file.Host)
+	s.db.JsonDb.Hosts.Range(func(key, value any) bool {
+		v := value.(*model.Host)
 		if justDelNoStore && !v.NoStore {
 			return true
 		}
-		if v.ClientSnapshot().Id == clientId {
+		if v.Client.Id == clientId {
 			ids = append(ids, v.Id)
 		}
 		return true
 	})
 	for _, id := range ids {
-		HttpProxyCache.Remove(id)
-		_ = file.GetDb().DelHost(id)
+		s.delHost(id)
 	}
 }
+
+func (s *Server) delHost(id int) {
+	s.hostCache.Remove(id)
+	_ = s.db.DelHost(id)
+}
+
+// RemoveHostCache drops what the HTTP proxy cached of domain entry id.
+func (s *Server) RemoveHostCache(id int) { s.hostCache.Remove(id) }
+
+// VirtualServices lists the services connected clients report.
+func (s *Server) VirtualServices() []bridge.VirtualService { return s.bridge.VirtualServices() }
 
 // RequestClientUpdate asks the connected npc of client clientId to update
 // themselves; it returns how many were asked.
-func RequestClientUpdate(clientId int) (int, error) {
-	if file.ClusterEnabled() {
-		if c, e := file.GetDb().GetClient(clientId); e == nil && !file.ClusterOwns(c.Node) {
-			_, e := ClusterCommand(c.Node, "update_client", "clients", clientId)
-			return 0, e
-		}
+func (s *Server) RequestClientUpdate(clientId int) (int, error) {
+	if c, e := s.db.GetClient(clientId); e == nil && !s.db.JsonDb.ClusterOwns(c.Node) {
+		_, e = s.ClusterCommand(c.Node, "update_client", "clients", clientId)
+		return 0, e
 	}
-	return Bridge.RequestClientUpdate(clientId)
+	return s.bridge.RequestClientUpdate(clientId)
 }
 
-// DelClientConnect close the client
-func DelClientConnect(clientId int) {
-	if file.ClusterEnabled() {
-		if c, e := file.GetDb().GetClient(clientId); e == nil && !file.ClusterOwns(c.Node) {
-			_, _ = ClusterCommand(c.Node, "disconnect_client", "clients", clientId)
+// DisconnectClient closes the connections of client clientId.
+func (s *Server) DisconnectClient(clientId int) {
+	if c, e := s.db.GetClient(clientId); e == nil && !s.db.JsonDb.ClusterOwns(c.Node) {
+		_, _ = s.ClusterCommand(c.Node, "disconnect_client", "clients", clientId)
+		return
+	}
+	s.bridge.DelClient(clientId)
+}
+
+// ClientConnected reads live bridge membership without refreshing or
+// sorting lists.
+func (s *Server) ClientConnected(id int) bool { return s.bridge.Connected(id) }
+
+// ClientLink describes how the core sessions of client id are carried now;
+// nil without one.
+func (s *Server) ClientLink(id int) *model.ClientLink { return s.bridge.ClientLink(id) }
+
+// GenerateTunnelPort picks a free port for t.
+func (s *Server) GenerateTunnelPort(t *model.Tunnel) int { return s.ports.GenerateTunnelPort(t) }
+
+// TunnelPortAvailable reports whether t may listen on its port.
+func (s *Server) TunnelPortAvailable(t *model.Tunnel) bool { return s.ports.TestTunnelPort(t) }
+
+// ClientCanUpdate reports whether a connected npc of client clientId can be
+// updated from the web.
+func (s *Server) ClientCanUpdate(clientId int) bool {
+	return s.bridge.ClientCanUpdate(clientId)
+}
+
+// clientShaped sums the shaping statistics of a connected client that has
+// shaping on; nil otherwise.
+func (s *Server) clientShaped(c *model.Client) *model.ShapedStats {
+	if c.Cnf == nil || !c.Cnf.Shaping {
+		return nil
+	}
+	st, ok := s.bridge.ClientShapingStats(c.Id)
+	if !ok {
+		return nil
+	}
+	return &model.ShapedStats{Wire: st.Wire, StallMs: st.Stall.Milliseconds(), Injected: st.Injected,
+		Clamped: st.Clamped, InjectDropped: st.InjectDropped, Faults: st.Faults}
+}
+
+// fillClientState sets what the bridge knows of client v now: whether it
+// is connected, its version, carrier, addresses, link and whether it can be
+// updated. The lists and the live status read the client after this.
+func (s *Server) fillClientState(v *model.Client) {
+	b := s.bridge
+	if vv, ok := b.Client.Load(v.Id); ok {
+		v.IsConnect = true
+		v.CanUpdate = s.ClientCanUpdate(v.Id)
+		v.Shaped = s.clientShaped(v)
+		v.Link = b.ClientLink(v.Id)
+		v.MarkSeen(time.Now())
+		cli := vv.(*bridge.Client)
+		node, ok := cli.GetNodeByUUID(cli.LastUUID)
+		var ver string
+		if ok {
+			ver = node.Version
+		}
+		count := cli.NodeCount()
+		if count > 1 {
+			ver = fmt.Sprintf("%s(%d)", ver, cli.NodeCount())
+		}
+		v.Version = ver
+	} else if v.Id <= 0 {
+		if servercfg.Current().Feature.AllowLocalProxy {
+			v.IsConnect = v.Status
+			v.CanUpdate, v.Shaped, v.Link = false, nil, nil
+			v.Version = version.VERSION
+			v.Mode = "local"
+			v.LocalAddr = netaddr.GetOutboundIP().String()
+			// Add Local Client
+			if !b.Connected(v.Id) && v.Status && b.AddLocalClient(v.Id, version.VERSION) {
+				log.Debug("virtual client inserted", "client", v.Id)
+			}
+		} else {
+			v.IsConnect = false
+			v.CanUpdate, v.Shaped, v.Link = false, nil, nil
+		}
+	} else {
+		v.IsConnect = false
+		v.CanUpdate, v.Shaped, v.Link = false, nil, nil
+	}
+}
+
+// RefreshClientState sets the connection state of client c now.
+func (s *Server) RefreshClientState(c *model.Client) { s.fillClientState(c) }
+
+func (s *Server) dealClientData() {
+	s.db.JsonDb.Clients.Range(func(key, value any) bool {
+		s.fillClientState(value.(*model.Client))
+		return true
+	})
+	// Sum the traffic of each client's hosts and tasks first, so that the
+	// client totals are set once per pass.
+	type inOut struct{ in, out int64 }
+	sums := make(map[*model.Client]inOut)
+	addFlow := func(owner *model.Client, f *model.Flow) {
+		if owner == nil {
 			return
 		}
+		c, err := s.db.GetClient(owner.Id)
+		if err != nil {
+			return
+		}
+		v := f.Values()
+		sum := sums[c]
+		sum.in += v.InletFlow
+		sum.out += v.ExportFlow
+		sums[c] = sum
 	}
-	Bridge.DelClient(clientId)
-}
-
-func dealClientData() {
-	_ = file.ClusterWithLock(func() error { dealClientDataLocked(); return nil })
-}
-
-func dealClientDataLocked() {
-	//logs.Info("dealClientData.........")
-	file.GetDb().JsonDb.Clients.Range(func(key, value interface{}) bool {
-		v := value.(*file.Client)
-		if vv, ok := Bridge.Client.Load(v.Id); ok {
-			v.MarkSeen(time.Now())
-			cli := vv.(*bridge.Client)
-			node, ok := cli.GetNodeByUUID(cli.LastUUID)
-			var ver string
-			if ok {
-				ver = node.Version
+	s.db.JsonDb.Hosts.Range(func(key, value any) bool {
+		if h, ok := value.(*model.Host); ok && h != nil {
+			if s.db.JsonDb.ClusterOwns(h.Node) {
+				addFlow(h.ClientSnapshot(), h.Flow)
 			}
-			count := cli.NodeCount()
-			if count > 1 {
-				ver = fmt.Sprintf("%s(%d)", ver, cli.NodeCount())
-			}
-			v.Lock()
-			v.IsConnect = true
-			v.Version = ver
-			v.Unlock()
-		} else if v.Id <= 0 {
-			v.Lock()
-			if servercfg.Current().Feature.AllowLocalProxy {
-				v.IsConnect = v.Status
-				v.Version = version.VERSION
-				v.Mode = "local"
-				v.LocalAddr = common.GetOutboundIP().String()
-				// Add Local Client
-				if _, exists := Bridge.Client.Load(v.Id); !exists && v.Status {
-					Bridge.Client.Store(v.Id, bridge.NewClient(v.Id, bridge.NewNode("127.0.0.1", version.VERSION, version.GetLatestIndex())))
-					logs.Debug("Inserted virtual client for ID %d", v.Id)
-				}
-			} else {
-				v.IsConnect = false
-			}
-			v.Unlock()
-		} else {
-			v.Lock()
-			v.IsConnect = false
-			v.Unlock()
 		}
-		v.Lock()
-		v.InletFlow = 0
-		v.ExportFlow = 0
-		v.Unlock()
 		return true
 	})
-	file.GetDb().JsonDb.Hosts.Range(func(key, value interface{}) bool {
-		h, ok := value.(*file.Host)
-		if !ok || h == nil || !file.ClusterOwns(h.Node) {
-			return true
+	s.db.JsonDb.Tasks.Range(func(key, value any) bool {
+		if t, ok := value.(*model.Tunnel); ok && t != nil {
+			if s.db.JsonDb.ClusterOwns(t.Node) {
+				addFlow(t.ClientSnapshot(), t.Flow)
+			}
 		}
-		client := h.ClientSnapshot()
-		if client == nil {
-			return true
-		}
-		c, err := file.GetDb().GetClient(client.Id)
-		if err != nil {
-			return true
-		}
-		f := h.Flow.Values()
-		c.Lock()
-		c.InletFlow += f.InletFlow
-		c.ExportFlow += f.ExportFlow
-		c.Unlock()
 		return true
 	})
-	file.GetDb().JsonDb.Tasks.Range(func(key, value interface{}) bool {
-		t, ok := value.(*file.Tunnel)
-		if !ok || t == nil || !file.ClusterOwns(t.Node) {
-			return true
-		}
-		client := t.ClientSnapshot()
-		if client == nil {
-			return true
-		}
-		c, err := file.GetDb().GetClient(client.Id)
-		if err != nil {
-			return true
-		}
-		f := t.Flow.Values()
-		c.Lock()
-		c.InletFlow += f.InletFlow
-		c.ExportFlow += f.ExportFlow
-		c.Unlock()
+	s.db.JsonDb.Clients.Range(func(key, value any) bool {
+		c := value.(*model.Client)
+		sum := sums[c]
+		c.InletFlow.Store(sum.in)
+		c.ExportFlow.Store(sum.out)
 		return true
 	})
-	//return
 }
 
 // flowSession periodically persists flow counters and other runtime state.
-func flowSession(m time.Duration) {
+func (s *Server) flowSession(ctx context.Context, m time.Duration) {
 	ticker := time.NewTicker(m)
 	defer ticker.Stop()
-	for range ticker.C {
-		storeAll()
+	for {
+		select {
+		case <-ticker.C:
+			s.storeAll()
+		case <-ctx.Done():
+			s.storeAll()
+			return
+		}
 	}
 }
 
-func storeAll() {
-	if file.ClusterEnabled() {
-		publishClusterRuntime()
+func (s *Server) storeAll() {
+	if s.db.JsonDb.ClusterEnabled() {
+		_ = s.publishClusterRuntime()
 		return
 	}
-	db := file.GetDb().JsonDb
+	db := s.db.JsonDb
+	// A client still connected was seen now; a restart then does not show
+	// the time of its connection or of the last list.
+	now := time.Now()
+	db.Clients.Range(func(_, value any) bool {
+		if c := value.(*model.Client); c.Id > 0 {
+			if _, ok := s.bridge.Client.Load(c.Id); ok {
+				c.MarkSeen(now)
+			}
+		}
+		return true
+	})
 	for _, store := range []func() error{db.StoreHostToJsonFile, db.StoreTasksToJsonFile, db.StoreClientsToJsonFile, db.StoreGlobalToJsonFile} {
 		if err := store(); err != nil {
-			logs.Error("%v", err)
+			log.Error("store write failed", "err", err)
 		}
 	}
+}
+
+var log = slogx.Module("server")
+
+// tunnelRoute names tunnel t in route fields.
+func tunnelRoute(t *model.Tunnel) string { return t.LogRoute() }
+
+// tunnelListen is the ip:port tunnel t listens on.
+func tunnelListen(t *model.Tunnel) string {
+	ip := t.View().ServerIp
+	if ip == "" {
+		ip = "0.0.0.0"
+	}
+	return net.JoinHostPort(ip, strconv.Itoa(t.Port))
 }

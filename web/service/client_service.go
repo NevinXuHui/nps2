@@ -2,28 +2,33 @@ package service
 
 import (
 	"crypto/subtle"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/connprofile"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/ipreg"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/netaddr"
 	"github.com/djylb/nps/lib/rate"
 	"github.com/djylb/nps/lib/servercfg"
+	"github.com/djylb/nps/lib/textutil"
 	"github.com/skip2/go-qrcode"
 )
 
 type ClientService interface {
+	SaveLaunchForm(id int, form string) error
+	Kick(id int) error
 	List(ListClientsInput) ListClientsResult
 	Add(AddClientInput) (int, error)
 	Ping(id int, remoteAddr string) (int, error)
-	Get(id int) (*file.Client, error)
-	Edit(EditClientInput) (MutationResult, error)
-	Clear(id int, mode string, isAdmin bool) (MutationResult, error)
+	Get(id int) (*model.Client, error)
+	Edit(EditClientInput) error
+	Clear(id int, mode string, isAdmin bool) error
 	ChangeStatus(id int, status bool) error
 	RequestUpdate(id int) (int, error)
 	Delete(id int) error
@@ -45,21 +50,19 @@ type ClientVisibility struct {
 }
 
 type ListClientsInput struct {
-	Offset     int
-	Limit      int
-	Search     string
-	Sort       string
-	Order      string
-	Host       string
-	Connection string
-	Status     string
-	ClientID   int
-	Address    string
-	Visibility ClientVisibility
+	Connection, Status, Address string
+	ClientID                    int
+	Offset                      int
+	Limit                       int
+	Search                      string
+	Sort                        string
+	Order                       string
+	Host                        string
+	Visibility                  ClientVisibility
 }
 
 type ListClientsResult struct {
-	Rows       []*file.Client
+	Rows       []*model.Client
 	Total      int
 	BridgeType string
 	BridgeAddr string
@@ -74,6 +77,10 @@ type AddClientInput struct {
 	User             string
 	Password         string
 	Compress         bool
+	CompressAlg      string
+	SchedulerDown    string
+	SchedulerUp      string
+	Shaping          bool
 	Crypt            bool
 	ConfigConnAllow  bool
 	RateLimit        int
@@ -91,6 +98,7 @@ type AddClientInput struct {
 
 type EditClientInput struct {
 	ExpectedRevision        int64
+	Result                  *MutationResult
 	ID                      int
 	ReservedAdminUsername   string
 	VKey                    string
@@ -111,9 +119,17 @@ type EditClientInput struct {
 	IsAdmin                 bool
 	AllowUserChangeUsername bool
 	Compress                bool
-	Crypt                   bool
-	ConfigConnAllow         bool
-	ResetFlow               bool
+	CompressAlg             string
+	SchedulerDown           string
+	SchedulerUp             string
+	// Shaping is the new setting of the shaping switch; nil keeps the stored
+	// one (the page leaves the switch out when no shaping source is
+	// configured).
+	Shaping *bool
+	// Crypt is the new setting of the encryption switch; nil keeps the stored one.
+	Crypt           *bool
+	ConfigConnAllow bool
+	ResetFlow       bool
 }
 
 type ClientQRCodeInput struct {
@@ -129,16 +145,23 @@ func (s DefaultClientService) List(input ListClientsInput) ListClientsResult {
 	if filtered {
 		query.Offset, query.Limit = 0, 0
 	}
-	rows, count := s.repo().ListVisibleClients(query)
+	var rows []*model.Client
+	var count int
+	if s.Backend.Runtime != nil && (input.Visibility.IsAdmin || len(visibleClientSet(input.Visibility)) == 1) {
+		// the running server refreshes what it knows of the clients
+		rows, count = s.Backend.Runtime.ListClients(query.Offset, query.Limit, input.Search, input.Sort, input.Order, visibleClientID(input.Visibility))
+	} else {
+		rows, count = s.Backend.Repository.ListVisibleClients(query)
+	}
 	if filtered {
-		matches := make([]*file.Client, 0, len(rows))
+		matches := make([]*model.Client, 0, len(rows))
 		for _, client := range rows {
 			if client == nil {
 				continue
 			}
 			client.RLock()
 			online, enabled := client.IsConnect, client.Status
-			addressMatches := input.Address == "" || common.ContainsFold(client.Addr, input.Address) || common.ContainsFold(client.LocalAddr, input.Address)
+			addressMatches := input.Address == "" || textutil.ContainsFold(client.Addr, input.Address) || textutil.ContainsFold(client.LocalAddr, input.Address)
 			client.RUnlock()
 			if input.ClientID != 0 && client.Id != input.ClientID || !addressMatches {
 				continue
@@ -168,23 +191,43 @@ func (s DefaultClientService) List(input ListClientsInput) ListClientsResult {
 	}
 }
 
+// normalizeSchedulerUp checks a client's scheduler_up: "" tells npc nothing,
+// otherwise it must be one of connprofile.Schedulers.
+func normalizeSchedulerUp(v string) (string, error) {
+	if v = strings.ToLower(strings.TrimSpace(v)); v == "" {
+		return "", nil
+	}
+	v, err := connprofile.ParseScheduler(v)
+	if err != nil {
+		return "", ErrInvalidScheduler
+	}
+	return v, nil
+}
+
 func (s DefaultClientService) Add(input AddClientInput) (int, error) {
-	id := s.repo().NextClientID()
-	node, err := newResourceNode(input.Node)
+	schedulerUp, err := normalizeSchedulerUp(input.SchedulerUp)
 	if err != nil {
 		return 0, err
 	}
-	client := &file.Client{
-		Node:      node,
+	node, err := s.Backend.newResourceNode(input.Node)
+	if err != nil {
+		return 0, err
+	}
+	id := s.Backend.Repository.NextClientID()
+	client := &model.Client{Node: node,
 		VerifyKey: input.VKey,
 		Id:        id,
 		Status:    true,
 		Remark:    input.Remark,
-		Cnf: &file.Config{
-			U:        input.User,
-			P:        input.Password,
-			Compress: input.Compress,
-			Crypt:    input.Crypt,
+		Cnf: &model.Config{
+			U:             input.User,
+			P:             input.Password,
+			Compress:      input.Compress,
+			CompressAlg:   model.NormalizeClientCompress(input.CompressAlg),
+			SchedulerDown: input.SchedulerDown,
+			SchedulerUp:   schedulerUp,
+			Shaping:       input.Shaping,
+			Crypt:         input.Crypt,
 		},
 		ConfigConnAllow: input.ConfigConnAllow,
 		RateLimit:       input.RateLimit,
@@ -193,11 +236,11 @@ func (s DefaultClientService) Add(input AddClientInput) (int, error) {
 		WebPassword:     input.WebPassword,
 		WebTotpSecret:   input.WebTotpSecret,
 		MaxTunnelNum:    input.MaxTunnelNum,
-		Flow: &file.Flow{
+		Flow: &model.Flow{
 			ExportFlow: 0,
 			InletFlow:  0,
 			FlowLimit:  input.FlowLimit,
-			TimeLimit:  common.GetTimeNoErrByStr(input.TimeLimit),
+			TimeLimit:  textutil.GetTimeNoErrByStr(input.TimeLimit),
 		},
 		CreateTime: time.Now().Format("2006-01-02 15:04:05"),
 	}
@@ -211,37 +254,41 @@ func (s DefaultClientService) Add(input AddClientInput) (int, error) {
 		return 0, err
 	}
 	lists.applyTo(&client.SourceLists, "client "+strconv.Itoa(id))
-	if err := s.repo().CreateClient(client); err != nil {
+	if err := s.Backend.Repository.CreateClient(client); err != nil {
 		return 0, err
 	}
 	return id, nil
 }
 
 func (s DefaultClientService) Ping(id int, remoteAddr string) (int, error) {
-	if _, err := s.repo().GetClient(id); err != nil {
+	if _, err := s.Backend.Repository.GetClient(id); err != nil {
 		return 0, err
 	}
-	return s.runtime().PingClient(id, remoteAddr), nil
+	return s.Backend.Runtime.PingClient(id, remoteAddr), nil
 }
 
-func (s DefaultClientService) Get(id int) (*file.Client, error) {
-	return s.repo().GetClient(id)
+func (s DefaultClientService) Get(id int) (*model.Client, error) {
+	return s.Backend.Repository.GetClient(id)
 }
 
-func (s DefaultClientService) Edit(input EditClientInput) (MutationResult, error) {
+func (s DefaultClientService) Edit(input EditClientInput) error {
 	if input.ResetFlow && !input.IsAdmin {
-		return MutationResult{}, ErrForbidden
+		return ErrForbidden
 	}
-	client, err := s.repo().GetClient(input.ID)
+	client, err := s.Backend.Repository.GetClient(input.ID)
 	if err != nil {
-		return MutationResult{}, err
+		return err
 	}
-	if err := checkClusterRevision(input.ExpectedRevision, client.Revision); err != nil {
-		return MutationResult{}, err
+	if err := s.Backend.checkClusterRevision(input.ExpectedRevision, client.Revision); err != nil {
+		return err
 	}
 	lists, err := input.Access.validate(acl.ScopeUser)
 	if err != nil {
-		return MutationResult{}, err
+		return err
+	}
+	schedulerUp, err := normalizeSchedulerUp(input.SchedulerUp)
+	if err != nil {
+		return err
 	}
 	registerKey := strings.TrimSpace(input.RegisterKey)
 	vkey := client.VerifyKey
@@ -249,29 +296,29 @@ func (s DefaultClientService) Edit(input EditClientInput) (MutationResult, error
 		vkey = input.VKey
 	}
 	if err := s.checkRegisterKey(client.Id, registerKey, vkey); err != nil {
-		return MutationResult{}, err
+		return err
 	}
 
 	if input.WebUserName != "" {
-		if input.WebUserName == input.ReservedAdminUsername || !s.repo().VerifyUserName(input.WebUserName, client.Id) {
-			return MutationResult{}, ErrWebUsernameDuplicate
+		if input.WebUserName == input.ReservedAdminUsername || !s.Backend.Repository.VerifyUserName(input.WebUserName, client.Id) {
+			return ErrWebUsernameDuplicate
 		}
 	}
 
 	if input.IsAdmin {
-		if !s.repo().VerifyVKey(input.VKey, client.Id) {
-			return MutationResult{}, ErrClientVKeyDuplicate
+		if !s.Backend.Repository.VerifyVKey(input.VKey, client.Id) {
+			return ErrClientVKeyDuplicate
 		}
 		oldVerifyKey := client.VerifyKey
 		client.VerifyKey = input.VKey
-		if client.Id > 0 && !file.ClusterEnabled() {
-			s.repo().ReplaceClientVKeyIndex(oldVerifyKey, client.VerifyKey, client.Id)
+		if client.Id > 0 && !s.Backend.ClusterEnabled() {
+			s.Backend.Repository.ReplaceClientVKeyIndex(oldVerifyKey, client.VerifyKey, client.Id)
 		}
-		client.Flow.SetLimits(input.FlowLimit, common.GetTimeNoErrByStr(input.TimeLimit))
+		client.Flow.SetLimits(input.FlowLimit, textutil.GetTimeNoErrByStr(input.TimeLimit))
 		client.RateLimit = input.RateLimit
 		client.SetMaxConn(input.MaxConn)
 		client.MaxTunnelNum = input.MaxTunnelNum
-		if input.ResetFlow && !file.ClusterEnabled() {
+		if input.ResetFlow && !s.Backend.ClusterEnabled() {
 			client.Flow.ResetTraffic()
 		}
 	}
@@ -280,7 +327,15 @@ func (s DefaultClientService) Edit(input EditClientInput) (MutationResult, error
 	client.Cnf.U = input.User
 	client.Cnf.P = input.Password
 	client.Cnf.Compress = input.Compress
-	client.Cnf.Crypt = input.Crypt
+	client.Cnf.CompressAlg = model.NormalizeClientCompress(input.CompressAlg)
+	client.Cnf.SchedulerDown = input.SchedulerDown
+	client.Cnf.SchedulerUp = schedulerUp
+	if input.Shaping != nil {
+		client.Cnf.Shaping = *input.Shaping
+	}
+	if input.Crypt != nil {
+		client.Cnf.Crypt = *input.Crypt
+	}
 	if input.IsAdmin || input.AllowUserChangeUsername {
 		client.WebUserName = input.WebUserName
 	}
@@ -289,7 +344,7 @@ func (s DefaultClientService) Edit(input EditClientInput) (MutationResult, error
 	client.EnsureWebPassword()
 	client.ConfigConnAllow = input.ConfigConnAllow
 
-	if !file.ClusterEnabled() {
+	if !s.Backend.ClusterEnabled() {
 		var limit int64
 		if client.RateLimit > 0 {
 			limit = int64(client.RateLimit) * 1024
@@ -307,49 +362,68 @@ func (s DefaultClientService) Edit(input EditClientInput) (MutationResult, error
 	client.RegisterKey = registerKey
 	client.RegisterMaxHours = max(input.RegisterMaxHours, 0)
 	lists.applyTo(&client.SourceLists, "client "+strconv.Itoa(client.Id))
-	if err := s.repo().SaveClient(client); err != nil {
-		return MutationResult{}, err
+	if err := s.Backend.Repository.SaveClient(client); err != nil {
+		return err
 	}
-	if file.ClusterEnabled() {
+	if s.Backend.ClusterEnabled() {
 		result := committedMutation(client.Revision)
 		if input.ResetFlow {
-			id, err := queueResourceCommand(clientCommandNode(client, ""), "reset_flow", "clients", client.Id)
-			return result.withCommand(id, err)
+			result, err = result.withCommand(s.Backend.QueueClientCommand(client.Id, "", "reset_flow"))
 		}
-		return result, nil
+		if input.Result != nil {
+			*input.Result = result
+		}
+		return err
 	}
-	return MutationResult{}, nil
+	return nil
 }
 
-func (DefaultClientService) Clear(id int, mode string, isAdmin bool) (MutationResult, error) {
+// SaveLaunchForm stores the start command form of client id; empty removes it.
+func (s DefaultClientService) SaveLaunchForm(id int, form string) error {
+	if len(form) > MaxLaunchForm {
+		return ErrLaunchFormTooLarge
+	}
+	client, err := s.Backend.Repository.GetClient(id)
+	if err != nil {
+		return err
+	}
+	client.LaunchForm = form
+	return s.Backend.Repository.SaveClient(client)
+}
+
+func (s DefaultClientService) Clear(id int, mode string, isAdmin bool) error {
 	if !isAdmin || strings.TrimSpace(mode) == "" {
-		return MutationResult{}, ErrClientModifyFailed
+		return ErrClientModifyFailed
 	}
-	if file.ClusterEnabled() {
-		if id == 0 && strings.TrimSpace(mode) == "flow" {
-			return queueAllClientFlowResets()
-		}
-		return MutationResult{}, ErrModeRequired
-	}
-	return MutationResult{}, clearClientStatusByID(id, mode)
+	return clearClientStatusByID(s.Backend.Repository, id, mode)
 }
 
 func (s DefaultClientService) ChangeStatus(id int, status bool) error {
-	client, err := s.repo().GetClient(id)
+	client, err := s.Backend.Repository.GetClient(id)
 	if err != nil {
 		return err
 	}
 	client.Status = status
-	if err := s.repo().SaveClient(client); err != nil {
-		return err
+	if !client.Status {
+		s.Backend.Runtime.DisconnectClient(client.Id)
 	}
-	if !status {
-		if file.ClusterEnabled() {
-			_, err := queueResourceCommand(clientCommandNode(client, ""), "disconnect_client", "clients", client.Id)
-			return err
-		}
-		s.runtime().DisconnectClient(client.Id)
+	return s.Backend.Repository.SaveClient(client)
+}
+
+// Kick ends the sessions of client id. Its configuration stays, so an npc
+// that reconnects by itself is back after its retry delay; to keep it out, use
+// ChangeStatus.
+func (s DefaultClientService) Kick(id int) error {
+	if id <= 0 {
+		return ErrVirtualClientOperation
 	}
+	if _, err := s.Backend.Repository.GetClient(id); err != nil {
+		return ErrClientNotFound
+	}
+	if !s.Backend.Runtime.ClientConnected(id) {
+		return ErrClientOffline
+	}
+	s.Backend.Runtime.DisconnectClient(id)
 	return nil
 }
 
@@ -359,37 +433,26 @@ func (s DefaultClientService) RequestUpdate(id int) (int, error) {
 	if id <= 0 {
 		return 0, ErrVirtualClientOperation
 	}
-	if _, err := s.repo().GetClient(id); err != nil {
+	if _, err := s.Backend.Repository.GetClient(id); err != nil {
 		return 0, ErrClientNotFound
 	}
-	if file.ClusterEnabled() {
-		client, err := s.repo().GetClient(id)
-		if err != nil {
-			return 0, ErrClientNotFound
-		}
-		command, err := queueResourceCommand(clientCommandNode(client, ""), "update_client", "clients", id)
-		return int(command), err
-	}
-	return s.runtime().RequestClientUpdate(id)
+	return s.Backend.Runtime.RequestClientUpdate(id)
 }
 
 func (s DefaultClientService) Delete(id int) error {
 	if id <= 0 {
 		return ErrVirtualClientOperation
 	}
-	if err := s.repo().DeleteClient(id); err != nil {
+	if err := s.Backend.Repository.DeleteClient(id); err != nil {
 		return err
 	}
-	if file.ClusterEnabled() {
-		return nil
-	}
-	s.runtime().DeleteClientResources(id)
-	s.runtime().DisconnectClient(id)
+	s.Backend.Runtime.DeleteClientResources(id)
+	s.Backend.Runtime.DisconnectClient(id)
 	return nil
 }
 
 func (s DefaultClientService) RegisterVisitorIP(key, ip string, hours int) (int, time.Time, error) {
-	addr, ok := ipreg.ParseIP(strings.TrimSpace(ip))
+	addr, ok := netaddr.ParseIP(strings.TrimSpace(ip))
 	if !ok {
 		return 0, time.Time{}, ErrRegisterKeyInvalid
 	}
@@ -405,8 +468,8 @@ func (s DefaultClientService) RegisterVisitorIP(key, ip string, hours int) (int,
 		until := ipreg.Register(ipreg.AnyClient, addr, time.Duration(clampHours(hours, def))*time.Hour)
 		return ipreg.AnyClient, until, nil
 	}
-	var found *file.Client
-	s.repo().RangeClients(func(c *file.Client) bool {
+	var found *model.Client
+	s.Backend.Repository.RangeClients(func(c *model.Client) bool {
 		if c.Id > 0 && c.Status && !c.NoDisplay && (keyEqual(c.RegisterKey, key) || keyEqual(c.VerifyKey, key)) {
 			found = c
 			return false
@@ -434,13 +497,14 @@ func keyEqual(stored, submitted string) bool {
 	return stored != "" && subtle.ConstantTimeCompare([]byte(stored), []byte(submitted)) == 1
 }
 
-// checkRegisterKey reserves both credential classes for one client; that client may reuse its own key.
+// checkRegisterKey rejects a registration key that another client uses as
+// registration key or verify key, or that is the client's own verify key.
 func (s DefaultClientService) checkRegisterKey(id int, key, vkey string) error {
 	if key == "" && vkey == "" {
 		return nil
 	}
 	var duplicate error
-	s.repo().RangeClients(func(c *file.Client) bool {
+	s.Backend.Repository.RangeClients(func(c *model.Client) bool {
 		if c.Id == id {
 			return true
 		}
@@ -464,7 +528,11 @@ func (DefaultClientService) BuildQRCode(input ClientQRCodeInput) ([]byte, error)
 			text = decoded
 		}
 	} else if input.Account != "" && input.Secret != "" {
-		text = crypt.BuildTotpUri(input.AppName, input.Account, input.Secret)
+		uri, err := crypt.BuildTotpUri(input.AppName, input.Account, input.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrClientQRCodeSecretInvalid, err)
+		}
+		text = uri
 	}
 	if text == "" {
 		return nil, ErrClientQRCodeTextRequired
@@ -507,18 +575,4 @@ func (s DefaultClientService) config() *servercfg.Snapshot {
 		}
 	}
 	return servercfg.Current()
-}
-
-func (s DefaultClientService) repo() Repository {
-	if s.Backend.Repository != nil {
-		return s.Backend.Repository
-	}
-	return DefaultBackend().Repository
-}
-
-func (s DefaultClientService) runtime() Runtime {
-	if s.Backend.Runtime != nil {
-		return s.Backend.Runtime
-	}
-	return DefaultBackend().Runtime
 }

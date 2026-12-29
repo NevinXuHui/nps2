@@ -41,7 +41,7 @@ func (s *mutationTestStore) Enqueue(node, action, kind string, id int, payload j
 	s.commands = append(s.commands, cluster.Command{ID: commandID, Node: node, Action: action, Kind: kind, ObjectID: id, State: "queued"})
 	return commandID, nil
 }
-func mutationAPIFixture(t *testing.T) *mutationTestStore {
+func mutationAPIFixture(t *testing.T) (*mutationTestStore, *file.DbUtils) {
 	t.Helper()
 	store := &mutationTestStore{failAfter: -1}
 	for _, record := range []struct {
@@ -58,15 +58,15 @@ func mutationAPIFixture(t *testing.T) *mutationTestStore {
 	}
 	records := store.records
 	store.records = nil
-	file.Db = &file.DbUtils{JsonDb: &file.JsonDb{}}
-	if err := file.ConfigureCluster(store, "a"); err != nil {
+	db := file.New(t.TempDir())
+	if err := db.JsonDb.ConfigureCluster(store, "a"); err != nil {
 		t.Fatal(err)
 	}
 	store.records = records
-	if err := file.ClusterSync(); err != nil {
+	if err := db.JsonDb.ClusterSync(); err != nil {
 		t.Fatal(err)
 	}
-	return store
+	return store, db
 }
 
 type mutationContext struct{ clusterSettingsContext }
@@ -90,9 +90,8 @@ func mutationResponse(t *testing.T, c *mutationContext) map[string]any {
 	}
 	return out
 }
-func mutationApp() *App {
-	app := NewWithOptions(nil, Options{ConfigProvider: func() *servercfg.Snapshot { return &servercfg.Snapshot{} }})
-	app.Hooks = nil
+func mutationApp(db *file.DbUtils) *App {
+	app := NewWithOptions(nil, Options{Store: db, ConfigProvider: func() *servercfg.Snapshot { return &servercfg.Snapshot{} }})
 	return app
 }
 func TestClusterMutationOutcomes(t *testing.T) {
@@ -107,9 +106,9 @@ func TestClusterMutationOutcomes(t *testing.T) {
 		return
 	}
 	t.Run("nonadmin reset rejected before any save or command", func(t *testing.T) {
-		store := mutationAPIFixture(t)
+		store, db := mutationAPIFixture(t)
 		c := mutationContextFor(false, map[string]string{"id": "1", "expected_revision": "10", "remark": "must not save", "flow_reset": "1"})
-		mutationApp().EditClient(c)
+		mutationApp(db).EditClient(c)
 		if c.status != 403 || len(store.changes) != 0 || len(store.commands) != 0 {
 			t.Fatalf("unauthorized reset status=%d changes=%d commands=%d response=%+v", c.status, len(store.changes), len(store.commands), c.response)
 		}
@@ -117,12 +116,12 @@ func TestClusterMutationOutcomes(t *testing.T) {
 	for _, kind := range []string{"client", "tunnel", "host"} {
 		for _, fail := range []bool{false, true} {
 			t.Run(kind+" edit outcome queue_failure="+strconv.FormatBool(fail), func(t *testing.T) {
-				store := mutationAPIFixture(t)
+				store, db := mutationAPIFixture(t)
 				if fail {
 					store.failAfter = 0
 				}
 				values := map[string]string{"id": "1", "expected_revision": "10", "flow_reset": "1", "vkey": "old-key"}
-				a := mutationApp()
+				a := mutationApp(db)
 				handler := a.EditClient
 				if kind == "tunnel" {
 					values["id"] = "2"
@@ -159,23 +158,23 @@ func TestClusterMutationOutcomes(t *testing.T) {
 		}
 	}
 	t.Run("plain edit commits without runtime command", func(t *testing.T) {
-		store := mutationAPIFixture(t)
+		store, db := mutationAPIFixture(t)
 		c := mutationContextFor(true, map[string]string{"id": "1", "expected_revision": "10", "vkey": "old-key", "register_key": "old-key"})
-		mutationApp().EditClient(c)
+		mutationApp(db).EditClient(c)
 		response := mutationResponse(t, c)
 		if response["configuration_committed"] != true || response["revision"] != float64(11) || response["state"] != "committed" || len(store.commands) != 0 {
 			t.Fatalf("plain edit outcome: %+v", response)
 		}
-		client, _ := file.GetDb().GetClient(1)
+		client, _ := db.GetClient(1)
 		if client.VerifyKey != "old-key" || client.RegisterKey != "old-key" {
 			t.Fatal("same client credential alias changed")
 		}
 	})
 	t.Run("client disable preserves committed version when disconnect queue fails", func(t *testing.T) {
-		store := mutationAPIFixture(t)
+		store, db := mutationAPIFixture(t)
 		store.failAfter = 0
 		c := mutationContextFor(true, map[string]string{"id": "1", "expected_revision": "10", "status": "0"})
-		mutationApp().ChangeClientStatus(c)
+		mutationApp(db).ChangeClientStatus(c)
 		response := mutationResponse(t, c)
 		if response["configuration_committed"] != true || response["revision"] != float64(11) || response["state"] != "partial" {
 			t.Fatalf("disable hid partial outcome: %+v", response)
@@ -183,10 +182,10 @@ func TestClusterMutationOutcomes(t *testing.T) {
 	})
 	for _, failAfter := range []int{-1, 1} {
 		t.Run("all client flows queue multiple receipts "+strconv.Itoa(failAfter), func(t *testing.T) {
-			store := mutationAPIFixture(t)
+			store, db := mutationAPIFixture(t)
 			store.failAfter = failAfter
 			c := mutationContextFor(true, map[string]string{"id": "0", "mode": "flow"})
-			mutationApp().ClearClient(c)
+			mutationApp(db).ClearClient(c)
 			response := mutationResponse(t, c)
 			ids, ok := response["command_ids"].([]any)
 			want := 3

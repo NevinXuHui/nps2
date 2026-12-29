@@ -1,243 +1,145 @@
 package conn
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/djylb/netx"
 	"github.com/djylb/netx/proxyproto"
+	"github.com/djylb/netx/safedial"
 	"github.com/djylb/netx/socks5"
-	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/netaddr"
 	"github.com/djylb/nps/lib/rate"
+	"github.com/djylb/slogx"
 )
 
-// GetConn get crypt or snappy conn
-func GetConn(conn net.Conn, cpt, snappy bool, rt *rate.Rate, isServer, isLocal bool, entry ...*rate.Directional) io.ReadWriteCloser {
-	if !isLocal {
-		if cpt {
-			if isServer {
-				return rate.NewRateConn(crypt.NewTlsServerConn(conn), rt, entry...)
-			}
-			return rate.NewRateConn(crypt.NewTlsClientConn(conn), rt, entry...)
-		} else if snappy {
-			return rate.NewRateConn(NewSnappyConn(conn), rt, entry...)
-		}
-	}
-	return rate.NewRateConn(conn, rt, entry...)
+var log = slogx.Module("conn")
+
+// GetConn returns LinkConn of conn limited and counted by rt and entry, as
+// rate.NewRateConn does.
+func GetConn(conn net.Conn, cpt, snappy bool, rt *rate.Rate, cert *tls.Certificate, isLocal bool, entry ...*rate.Directional) io.ReadWriteCloser {
+	return rate.NewRateConn(LinkConn(conn, cpt, snappy, cert, isLocal), rt, entry...)
 }
 
-func GetTlsConn(c net.Conn, sni string) (net.Conn, error) {
-	serverName := common.RemovePortFromHost(sni)
-	tlsConf := &tls.Config{
-		InsecureSkipVerify: true,
-		ServerName:         serverName,
+// LinkConn wraps conn, a link to an npc, with its encryption or compression;
+// a local link is used as it is. cert is the certificate of the side that
+// opened the link, the TLS server of an encrypted link; it is nil on the
+// side that accepted it.
+func LinkConn(conn net.Conn, cpt, snappy bool, cert *tls.Certificate, isLocal bool) io.ReadWriteCloser {
+	switch {
+	case isLocal:
+		return conn
+	case cpt && cert != nil:
+		return crypt.NewTlsServerConn(conn, *cert)
+	case cpt:
+		return crypt.NewTlsClientConn(conn)
+	case snappy:
+		return NewSnappyConn(conn)
+	default:
+		return conn
 	}
-	tlsConn := tls.Client(c, tlsConf)
-	if err := tlsConn.Handshake(); err != nil {
-		logs.Error("TLS handshake with backend failed: %v", err)
-		_ = tlsConn.Close()
-		return nil, err
-	}
-	return tlsConn, nil
 }
-
-// GetLenBytes get the assembled amount data(len 4 and content)
-func GetLenBytes(buf []byte) (b []byte, err error) {
-	raw := bytes.NewBuffer([]byte{})
-	if err = binary.Write(raw, binary.LittleEndian, int32(len(buf))); err != nil {
-		return
-	}
-	if err = binary.Write(raw, binary.LittleEndian, buf); err != nil {
-		return
-	}
-	b = raw.Bytes()
-	return
-}
-
-func IsTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	var ne net.Error
-	if errors.As(err, &ne) {
-		return ne.Timeout()
-	}
-	s := strings.ToLower(strings.ReplaceAll(err.Error(), " ", ""))
-	return strings.Contains(s, "timeout")
-}
-
-// udp5HeaderRoom is the length of the longest SOCKS5 UDP header for an IP
-// source: reserved bytes, fragment number, address type, IPv6 address and
-// port. Replies are read behind this much room so that their header can be
-// written in front of them in place.
-const udp5HeaderRoom = 3 + 1 + 16 + 2
 
 // HandleUdp5 relays the SOCKS5 UDP datagrams of serverConn, one per frame,
-// through a local UDP socket: each datagram's payload goes to its
-// destination, and each datagram received goes back with its source as the
-// address.
+// through a local UDP socket bound to localIP, if it is an IP address: each
+// datagram's payload goes to its destination, and each datagram received
+// goes back with its source as the address. It returns, closing serverConn,
+// when ctx ends, either side closes or fails, or no datagram passed in
+// either direction for timeout.
 func HandleUdp5(ctx context.Context, serverConn net.Conn, timeout time.Duration, localIP string) {
-	// Wrap the TCP tunnel with timeout and framed I/O.
-	defer func() { _ = serverConn.Close() }()
-	timeoutConn := netx.NewTimeoutConn(serverConn, timeout)
-	defer func() { _ = timeoutConn.Close() }()
-	framed := netx.NewFramedConn(timeoutConn, netx.WithFramedDatagrams())
+	HandleUdp5Policy(ctx, serverConn, timeout, localIP, nil)
+}
 
-	// Bind one local UDP socket for all outbound UDP traffic.
-	// Using nil lets the kernel pick family/port.
-	local, err := net.ListenUDP("udp", common.BuildUDPBindAddr(localIP))
+// UDP5Policy decides the destination of a datagram, addr being host:port. It
+// is called with ips nil for a name not yet resolved, where it refuses what
+// the name alone refuses, and again with the addresses the name resolved to;
+// an IP destination comes with itself as ips.
+type UDP5Policy func(addr string, ips []netip.Addr) bool
+
+// HandleUdp5Policy is HandleUdp5 dropping the datagrams allow refuses; nil
+// allows all. A name is sent to the address it was judged by.
+func HandleUdp5Policy(ctx context.Context, serverConn net.Conn, timeout time.Duration, localIP string, allow UDP5Policy) {
+	local, err := net.ListenUDP("udp", netaddr.BuildUDPBindAddr(localIP))
 	if err != nil {
-		logs.Error("bind local udp port error %v", err)
+		_ = serverConn.Close()
+		log.Debug("local udp port not bound", "listen", localIP, "err", err)
 		return
 	}
-	defer func() { _ = local.Close() }()
-	relayCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	// Internet -> tunnel: read UDP responses, prefix the SOCKS5 UDP header,
-	// send through the tunnel.
-	go func() {
-		defer cancel()
-		buf := common.BufPool.Get()
-		defer common.BufPool.Put(buf)
-
-		for {
-			select {
-			case <-relayCtx.Done():
-				return
-			default:
+	relay := socks5.DatagramRelay{
+		IdleTimeout: timeout,
+		OnError:     func(err error) { log.Debug("socks5 udp datagram failed", "err", err) },
+	}
+	//noinspection GoResourceLeak
+	var pc safedial.AddrPacketConn = socks5.NewPacketConn(local)
+	if allow != nil {
+		relay.Allow = func(dst netx.Addr) bool {
+			if dst.IP.IsValid() {
+				return allow(netip.AddrPortFrom(dst.IP, dst.Port).String(), []netip.Addr{dst.IP})
 			}
-
-			n, src, err := local.ReadFromUDPAddrPort(buf[udp5HeaderRoom:])
-			if err != nil {
-				if errors.Is(err, net.ErrClosed) {
-					logs.Debug("local UDP closed, exiting goroutine")
-					return
-				}
-				if IsTimeout(err) {
-					logs.Debug("temporary UDP read error, retrying: %v", err)
-					continue
-				}
-				logs.Debug("read data from remote server error %v", err)
-				return
-			}
-
-			from := socks5.Addr{IP: src.Addr().Unmap(), Port: src.Port()}
-			start := udp5HeaderRoom - (3 + 1 + 4 + 2)
-			if from.IP.Is6() {
-				start = 0
-			}
-			// The header fills buf[start:udp5HeaderRoom] exactly, so the
-			// payload behind it stays in place. An IP address cannot fail.
-			_, _ = socks5.AppendDatagram(buf[start:start], from, nil)
-			if _, err := framed.Write(buf[start : udp5HeaderRoom+n]); err != nil {
-				logs.Debug("write data to tunnel error %v", err)
-				return
-			}
+			return allow(dstAddr(dst), nil)
 		}
-	}()
-
-	// Tunnel -> internet: read one datagram per frame and send its payload
-	// via the local UDP socket.
-	frameBuf := common.BufPool.Get()
-	defer common.BufPool.Put(frameBuf)
-
-	for {
-		select {
-		case <-relayCtx.Done():
-			return
-		default:
-		}
-
-		n, err := framed.Read(frameBuf)
-		if err != nil {
-			logs.Debug("read udp frame from tunnel error %v", err)
-			return
-		}
-
-		dst, hlen, err := socks5.DecodeDatagram(frameBuf[:n])
-		if err != nil {
-			// Drop malformed or fragmented packets.
-			logs.Debug("parse socks5 udp packet error %v", err)
-			continue
-		}
-		payload := frameBuf[hlen:n]
-
-		if dst.IP.IsValid() {
-			_, err = local.WriteToUDPAddrPort(payload, netip.AddrPortFrom(dst.IP, dst.Port))
-		} else {
-			var rAddr *net.UDPAddr
-			if rAddr, err = net.ResolveUDPAddr("udp", dst.String()); err != nil {
-				logs.Debug("resolve dest addr %q error %v", dst, err)
-				continue
-			}
-			_, err = local.WriteToUDP(payload, rAddr)
-		}
-		if err != nil {
-			if IsTimeout(err) {
-				logs.Debug("temporary UDP write error to %v, retrying: %v", dst, err)
-				continue
-			}
-			logs.Debug("write udp to %v error %v", dst, err)
-			return
-		}
+		pc = udp5Dialer(allow).WrapAddrPacketConn(pc)
+	}
+	framed := netx.NewFramedConn(serverConn, netx.WithFramedDatagrams())
+	if err := relay.Relay(ctx, framed, pc); err != nil {
+		log.Debug("socks5 udp relay ended", "err", err)
 	}
 }
 
-func WriteACK(c net.Conn, timeout time.Duration) error {
-	_ = c.SetWriteDeadline(time.Now().Add(timeout))
-	_, err := c.Write([]byte(common.ConnAck))
-	_ = c.SetWriteDeadline(time.Time{})
-	return err
+func dstAddr(dst netx.Addr) string {
+	return net.JoinHostPort(dst.Name, strconv.Itoa(int(dst.Port)))
 }
 
-func ReadACK(c net.Conn, timeout time.Duration) error {
-	_ = c.SetReadDeadline(time.Now().Add(timeout))
-	buf := make([]byte, len(common.ConnAck))
-	_, err := io.ReadFull(c, buf)
-	_ = c.SetReadDeadline(time.Time{})
-	if err != nil {
-		return err
-	}
-	if string(buf) != common.ConnAck {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
+var errUDP5Refused = errors.New("socks5 udp destination refused")
+
+// udp5Dialer judges every destination by allow. Names are resolved by the
+// wrapper that it makes, so that a datagram goes to an address the policy
+// has seen and a later answer of the DNS cannot change it.
+func udp5Dialer(allow UDP5Policy) *safedial.Dialer {
+	return &safedial.Dialer{Policy: safedial.PolicyFunc(func(t safedial.Target) error {
+		addr, ips := t.String(), []netip.Addr{t.Addr}
+		if t.Name != "" {
+			addr = net.JoinHostPort(t.Name, strconv.Itoa(int(t.Port)))
+		}
+		if !t.Addr.IsValid() { // a name not yet resolved
+			ips = nil
+		}
+		if allow(addr, ips) {
+			return nil
+		}
+		return errUDP5Refused
+	})}
 }
 
-// CopyWaitGroup conn1 mux conn
-func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Rate,
-	flows []*file.Flow, isServer bool, proxyProtocol int, rb []byte, task *file.Tunnel, isLocal, isFramed bool) {
-	var entry *file.Tunnel
-	if isServer {
-		entry = task
+// CopyWaitGroup relays between conn1, a link to an npc, and conn2. cert is
+// the certificate of the side that opened the link, as for LinkConn; the
+// limits of task apply on that side only. It returns the bytes written out
+// to conn2 and read in from it.
+func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rt *rate.Rate,
+	flows []Flow, cert *tls.Certificate, proxyProtocol int, rb []byte, task Entry, isLocal, isFramed bool) (out, in int64) {
+	var limit *rate.Directional
+	if cert != nil && task != nil {
+		// Client-side relay wrappers stay out of server-side metering.
+		limit = task.RateLimiter()
 	}
-	connHandle := GetConn(conn1, crypt, snappy, rate, isServer, isLocal, entryRate(entry))
+	connHandle := GetConn(conn1, crypt, snappy, rt, cert, isLocal, limit)
 	if isFramed {
 		// connHandle only wraps conn1, which every path below closes.
 		//noinspection GoResourceLeak
 		connHandle = netx.NewFramedConn(netx.WrapConn(connHandle, conn1, netx.WithWrapParentClose()), netx.WithFramedDatagrams())
 	}
 	if proxyHeader := ProxyProtocolHeader(proxyProtocol, conn2.RemoteAddr(), conn2.LocalAddr()); proxyHeader != nil {
-		logs.Debug("Sending Proxy Protocol v%d header to backend: %v -> %v", proxyProtocol, proxyHeader.Source, proxyHeader.Destination)
+		log.Debug("proxy protocol header sent", "version", proxyProtocol, "addr", proxyHeader.Source)
 		if _, err := proxyHeader.WriteTo(connHandle); err != nil {
-			logs.Warn("failed to write proxy protocol header: %v", err)
-			if observer, ok := conn2.(interface{ ObserveRelayError(error) }); ok {
-				observer.ObserveRelayError(err)
-			}
+			log.Debug("proxy protocol header not written", "err", err)
+			observeRelayError(conn2, err)
 			_ = conn1.Close()
 			_ = conn2.Close()
 			return
@@ -245,10 +147,8 @@ func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Ra
 	}
 	if rb != nil {
 		if _, err := connHandle.Write(rb); err != nil {
-			logs.Warn("failed to write buffered pre-read data: %v", err)
-			if observer, ok := conn2.(interface{ ObserveRelayError(error) }); ok {
-				observer.ObserveRelayError(err)
-			}
+			log.Debug("pre-read data not written", "err", err)
+			observeRelayError(conn2, err)
 			_ = conn1.Close()
 			_ = conn2.Close()
 			return
@@ -260,25 +160,10 @@ func CopyWaitGroup(conn1, conn2 net.Conn, crypt bool, snappy bool, rate *rate.Ra
 			remote = ra.String()
 		}
 	}
-	relay(connHandle, conn2, flows, task, remote)
+	out, in = relay(connHandle, conn2, flows, task, remote)
 	_ = conn1.Close()
 	_ = conn2.Close()
-}
-
-func ParseAddr(addr string) net.Addr {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return &net.TCPAddr{IP: net.ParseIP(addr), Port: 0}
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		ip = net.IPv4zero
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		port = 0
-	}
-	return &net.TCPAddr{IP: ip, Port: port}
+	return out, in
 }
 
 // ProxyProtocolHeader returns the PROXY protocol header of version 1 or 2
@@ -297,53 +182,8 @@ func ProxyProtocolHeader(version int, client, target net.Addr) *proxyproto.Heade
 	}
 	h, err := proxyproto.NewHeader(v, client, target)
 	if err != nil {
-		logs.Debug("PROXY protocol header without addresses for %v -> %v: %v", client, target, err)
+		log.Debug("proxy protocol header without addresses", "err", err)
 		return &proxyproto.Header{Version: v}
 	}
 	return h
-}
-
-func GetRealIP(r *http.Request, header string) string {
-	if header != "" {
-		if v := r.Header.Get(header); v != "" {
-			for _, p := range strings.Split(v, ",") {
-				if ip := common.GetIpByAddr(strings.TrimSpace(p)); ip != "" {
-					return ip
-				}
-			}
-		}
-		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			return host
-		}
-		return r.RemoteAddr
-	}
-
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for _, p := range strings.Split(xff, ",") {
-			if ip := common.GetIpByAddr(strings.TrimSpace(p)); ip != "" {
-				return ip
-			}
-		}
-	}
-
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		for _, p := range strings.Split(xrip, ",") {
-			if ip := common.GetIpByAddr(strings.TrimSpace(p)); ip != "" {
-				return ip
-			}
-		}
-	}
-
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
-
-// entryRate excludes client-side relay wrappers from server-side policy/metering.
-func entryRate(t *file.Tunnel) *rate.Directional {
-	if t == nil {
-		return nil
-	}
-	return t.RateLimiter()
 }

@@ -2,87 +2,219 @@ package client
 
 import (
 	"context"
+	"errors"
 	"io"
+	logger "log"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/bridge/legacy"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/healthcheck"
+	"github.com/djylb/upstream"
+	"github.com/djylb/upstream/health"
 )
 
-func TestNewHealthCheckerInitializesOnlyValidHealthConfigs(t *testing.T) {
-	healths := []*file.Health{
-		{HealthMaxFail: 1, HealthCheckInterval: 1, HealthCheckTimeout: 1, HealthCheckTarget: "127.0.0.1:80"},
-		{HealthMaxFail: 0, HealthCheckInterval: 1, HealthCheckTimeout: 1, HealthCheckTarget: "127.0.0.1:81"},
-	}
+// readHealth decodes health reports on the server side of a pipe as
+// "group/addr=0" or "group/addr=1".
+func readHealth(t *testing.T, c net.Conn) <-chan string {
+	t.Helper()
+	ch := make(chan string, 16)
+	go func() {
+		defer close(ch)
+		sc := conn.NewConn(c)
+		for {
+			rep, err := legacy.ReadHealth(sc)
+			if err != nil {
+				return
+			}
+			status := "=0"
+			if rep.Up {
+				status = "=1"
+			}
+			ch <- rep.Group + "/" + rep.Addr + status
+		}
+	}()
+	return ch
+}
 
-	hc := NewHealthChecker(context.Background(), healths, nil)
-	t.Cleanup(hc.Stop)
-
-	if got := hc.heap.Len(); got != 1 {
-		t.Fatalf("expected only one valid health entry in heap, got %d", got)
+func TestHealthCheckerReportCadence(t *testing.T) {
+	sideA, sideB := net.Pipe()
+	defer func() { _ = sideB.Close() }()
+	reports := readHealth(t, sideB)
+	hc := NewHealthChecker(context.Background(), legacyHealthSink{signal: conn.NewConn(sideA)})
+	defer hc.Stop()
+	hc.setGroup(healthcheck.Group{Name: "t1", Type: "invalid", Interval: 3600, Timeout: 1, Fall: 2, Targets: []string{"a:1"}})
+	want := func(s string) {
+		t.Helper()
+		select {
+		case got := <-reports:
+			if got != s {
+				t.Fatalf("report %q, want %q", got, s)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no report %q", s)
+		}
 	}
-	if len(hc.healths) != 1 || hc.healths[0] != healths[0] {
-		t.Fatalf("expected only the valid health entry to be scheduled, got %d entries", len(hc.healths))
+	want("t1/a:1=0") // the first failure decides
+	key := hc.checker.GroupKeys("t1")[0]
+	report := func(prev, cur upstream.Health) {
+		r := health.Report[healthKey]{Key: key}
+		r.Target.Options.Fall = 2
+		r.Previous, r.Health = prev, cur
+		hc.onResult(r)
 	}
-	if healths[0].HealthMap == nil {
-		t.Fatal("expected valid health entry to initialize HealthMap")
-	}
-	if healths[0].HealthNextTime.IsZero() {
-		t.Fatal("expected valid health entry to have HealthNextTime initialized")
-	}
-	if healths[1].HealthMap != nil {
-		t.Fatal("expected invalid health entry to keep nil HealthMap")
+	report(upstream.HealthDown, upstream.HealthDown) // second failure: nothing
+	report(upstream.HealthDown, upstream.HealthDown)
+	want("t1/a:1=0")
+	report(upstream.HealthDown, upstream.HealthUp)
+	want("t1/a:1=1")
+	report(upstream.HealthUp, upstream.HealthUp) // nothing
+	select {
+	case got := <-reports:
+		t.Fatalf("unexpected report %q", got)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
-func TestDoCheckUnsupportedTypeSendsDownEvent(t *testing.T) {
-	sideA, sideB := net.Pipe()
-	defer func() { _ = sideA.Close() }()
-	defer func() { _ = sideB.Close() }()
+// wantReport waits for one report.
+func wantReport(t *testing.T, reports <-chan string, want string, timeout time.Duration) {
+	t.Helper()
+	select {
+	case got := <-reports:
+		if got != want {
+			t.Fatalf("report %q, want %q", got, want)
+		}
+	case <-time.After(timeout):
+		t.Fatalf("no report %q", want)
+	}
+}
 
-	readCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		_ = sideB.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 128)
-		n, err := sideB.Read(buf)
-		if err != nil {
-			errCh <- err
+// A self-signed backend is alive: an HTTPS check does not judge its certificate.
+func TestHTTPSCheckAcceptsSelfSigned(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer func() { srv.Close() }()
+	srv.Config.ErrorLog = logger.New(io.Discard, "", 0)
+	addr := srv.Listener.Addr().String()
+	sideA, sideB := net.Pipe()
+	defer func() { _ = sideB.Close() }()
+	reports := readHealth(t, sideB)
+	hc := NewHealthChecker(context.Background(), legacyHealthSink{signal: conn.NewConn(sideA)})
+	defer hc.Stop()
+	hc.setGroup(healthcheck.Group{Name: "t1", Type: "https", Path: "/", Interval: 60, Timeout: 3, Fall: 1, Targets: []string{addr}})
+	wantReport(t, reports, "t1/"+addr+"=1", 5*time.Second)
+}
+
+// Connections succeed while the backend answers 500: traffic must not keep an
+// HTTP check from finding that, while a TCP check is postponed by it.
+func TestTouchPostponesOnlyTCPChecks(t *testing.T) {
+	var fail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer func() { srv.Close() }()
+	addr := srv.Listener.Addr().String()
+	sideA, sideB := net.Pipe()
+	defer func() { _ = sideB.Close() }()
+	reports := readHealth(t, sideB)
+	hc := NewHealthChecker(context.Background(), legacyHealthSink{signal: conn.NewConn(sideA)})
+	defer hc.Stop()
+	hc.setGroup(healthcheck.Group{Name: "h", Type: "http", Path: "/", Interval: 1, Timeout: 1, Fall: 1, Targets: []string{addr}})
+	hc.setGroup(healthcheck.Group{Name: "c", Type: "tcp", Interval: 1, Timeout: 1, Fall: 1, Targets: []string{addr}})
+	for range 2 {
+		select {
+		case <-reports:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no first verdict")
+		}
+	}
+	tcp := hc.checker.GroupKeys("c")[0]
+	st, _ := hc.checker.Status(tcp)
+	before := st.Checks
+	fail.Store(true)
+	stop := time.After(1500 * time.Millisecond)
+	down := false
+	for done := false; !done; {
+		hc.touch(addr)
+		select {
+		case got := <-reports:
+			if got != "h/"+addr+"=0" {
+				t.Fatalf("report %q", got)
+			}
+			down = true
+		case <-stop:
+			done = true
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if !down {
+		t.Fatal("HTTP check held back by traffic")
+	}
+	if st, _ := hc.checker.Status(tcp); st.Checks != before {
+		t.Fatalf("%d TCP probes during traffic", st.Checks-before)
+	}
+}
+
+// legacyHealthSink writes reports in a framing these tests read back.
+type legacyHealthSink struct{ signal *conn.Conn }
+
+func (s legacyHealthSink) ReportHealth(rep healthcheck.Report) error {
+	return legacy.WriteGroupHealth(s.signal, rep)
+}
+
+type flakySink struct {
+	mu   sync.Mutex
+	fail int
+	got  []healthcheck.Report
+}
+
+func (s *flakySink) ReportHealth(r healthcheck.Report) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail > 0 {
+		s.fail--
+		return errors.New("suspended")
+	}
+	s.got = append(s.got, r)
+	return nil
+}
+
+// A report that failed, as during a long suspension, is retried: only the
+// end of the session stops the reporter.
+func TestHealthReporterSurvivesFailedReport(t *testing.T) {
+	old := healthRetryDelay
+	healthRetryDelay = time.Millisecond
+	defer func() { healthRetryDelay = old }()
+	sink := &flakySink{fail: 3}
+	r := newHealthReporter(sink)
+	defer r.stop()
+	r.report("g", "a:1", "0")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sink.mu.Lock()
+		n := len(sink.got)
+		sink.mu.Unlock()
+		if n == 1 {
 			return
 		}
-		readCh <- string(buf[:n])
-	}()
-
-	hc := &HealthChecker{ctx: context.Background(), serverConn: conn.NewConn(sideA)}
-	h := &file.Health{HealthCheckTimeout: 1, HealthMaxFail: 1, HealthCheckType: "invalid", HealthCheckTarget: "node-a", HealthMap: map[string]int{}}
-
-	hc.doCheck(h)
-
-	select {
-	case err := <-errCh:
-		t.Fatalf("expected health event to be written, got error: %v", err)
-	case payload := <-readCh:
-		if !strings.Contains(payload, "node-a") || !strings.Contains(payload, common.ConnDataSeq+"0") {
-			t.Fatalf("unexpected health payload: %q", payload)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for health event")
+		time.Sleep(5 * time.Millisecond)
 	}
-	if got := h.HealthMap["node-a"]; got != 1 {
-		t.Fatalf("expected fail count to be incremented to 1, got %d", got)
-	}
+	t.Fatal("report never delivered")
 }
 
-func TestDoCheckTCPSuccessAfterFailuresSendsRecoveryEvent(t *testing.T) {
+// The dials of a session's links reach its checks: a failure checks the target
+// now, a UDP dial that succeeded says nothing.
+func TestCoreHealthObservesDials(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("listen failed: %v", err)
+		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
 	go func() {
@@ -94,86 +226,28 @@ func TestDoCheckTCPSuccessAfterFailuresSendsRecoveryEvent(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-
-	sideA, sideB := net.Pipe()
-	defer func() { _ = sideA.Close() }()
-	defer func() { _ = sideB.Close() }()
-
-	readCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		_ = sideB.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 128)
-		n, err := sideB.Read(buf)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		readCh <- string(buf[:n])
-	}()
-
-	hc := &HealthChecker{ctx: context.Background(), serverConn: conn.NewConn(sideA)}
-	target := ln.Addr().String()
-	h := &file.Health{HealthCheckTimeout: 1, HealthMaxFail: 1, HealthCheckType: "tcp", HealthCheckTarget: target, HealthMap: map[string]int{target: 1}}
-
-	hc.doCheck(h)
-
-	select {
-	case err := <-errCh:
-		t.Fatalf("expected recovery event to be written, got error: %v", err)
-	case payload := <-readCh:
-		if !strings.Contains(payload, target) || !strings.Contains(payload, common.ConnDataSeq+"1") {
-			t.Fatalf("unexpected recovery payload: %q", payload)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for recovery event")
+	addr := ln.Addr().String()
+	h := NewCoreHealth(&flakySink{}).(*coreHealth)
+	defer h.Stop()
+	h.Set([]healthcheck.Group{{Name: "g", Type: "tcp", Interval: 3600, Timeout: 1, Fall: 3, Targets: []string{addr}}})
+	key := h.hc.checker.GroupKeys("g")[0]
+	checks := func() int { st, _ := h.hc.checker.Status(key); return int(st.Checks) }
+	deadline := time.Now().Add(3 * time.Second)
+	for checks() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
-	if got := h.HealthMap[target]; got != 0 {
-		t.Fatalf("expected fail count to reset to 0, got %d", got)
+	before := checks()
+	h.ObserveDial("udp", addr, nil)
+	h.ObserveDial("tcp", addr, nil)
+	time.Sleep(50 * time.Millisecond)
+	if checks() != before {
+		t.Fatal("a successful dial caused a check")
 	}
-}
-
-func TestStopAndDrainHandlesTriggeredTimer(t *testing.T) {
-	timer := time.NewTimer(10 * time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
-
-	stopAndDrain(timer)
-
-	select {
-	case <-timer.C:
-		t.Fatal("expected timer channel to be drained")
-	default:
+	h.ObserveDial("tcp", addr, errors.New("refused"))
+	for checks() == before && time.Now().Before(deadline.Add(2*time.Second)) {
+		time.Sleep(5 * time.Millisecond)
 	}
-}
-
-func TestDoCheckHTTPStatusNotOKIncrementsFailCountWithoutEventBeforeThreshold(t *testing.T) {
-	server := &httpStatusServer{statusCode: 503}
-	ts := server.start(t)
-	defer ts.Close()
-
-	hc := &HealthChecker{ctx: context.Background(), client: ts.Client()}
-	h := &file.Health{
-		HealthCheckTimeout: 1,
-		HealthMaxFail:      3,
-		HealthCheckType:    "http",
-		HealthCheckTarget:  strings.TrimPrefix(ts.URL, "http://"),
-		HttpHealthUrl:      "/health",
-		HealthMap:          map[string]int{},
+	if checks() == before {
+		t.Fatal("a failed dial did not check the target")
 	}
-
-	hc.doCheck(h)
-
-	if got := h.HealthMap[h.HealthCheckTarget]; got != 1 {
-		t.Fatalf("expected fail count to be 1, got %d", got)
-	}
-}
-
-type httpStatusServer struct{ statusCode int }
-
-func (s *httpStatusServer) start(t *testing.T) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(s.statusCode)
-		_, _ = io.WriteString(w, "ok")
-	}))
 }

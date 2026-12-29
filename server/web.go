@@ -5,21 +5,28 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 
-	"github.com/djylb/nps/bridge"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/netx"
+	"github.com/djylb/netx/tlsconn"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/lib/servercfg"
 	"github.com/djylb/nps/server/connection"
-	"github.com/djylb/nps/server/proxy"
-	"github.com/djylb/nps/server/tool"
+	"github.com/djylb/nps/server/httpproxy"
+	"github.com/djylb/slogx"
 )
 
+// WebServer serves the web manager of a Server on the web port and on the
+// in-memory listener that bridge://web targets reach.
 type WebServer struct {
-	proxy.BaseServer
+	srv         *Server
+	mu          sync.Mutex
+	closed      bool
 	tcpListener net.Listener
+	virtual     *netx.ChanListener
+	servers     []*http.Server // closing them closes their connections too
 }
 
 type httpServeTarget struct {
@@ -27,20 +34,29 @@ type httpServeTarget struct {
 	serve    func(net.Listener) error
 }
 
-var webHandler = http.NotFoundHandler()
+type webHandlerBox struct{ http.Handler }
 
-func SetWebHandler(handler http.Handler) {
+// SetWebHandler sets the handler of the web manager; it applies to a running
+// server, so a config reload replaces it.
+func (s *Server) SetWebHandler(handler http.Handler) {
 	if handler == nil {
-		webHandler = http.NotFoundHandler()
+		handler = http.NotFoundHandler()
+	}
+	s.webHandler.Store(&webHandlerBox{handler})
+}
+
+func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
+	if h := s.webHandler.Load(); h != nil {
+		h.ServeHTTP(w, r)
 		return
 	}
-	webHandler = handler
+	http.NotFound(w, r)
 }
 
 func (s *WebServer) Start() error {
-	ip := connection.WebIp
-	p := connection.WebPort
-	handler := webHandler
+	ip := connection.Network().WebIP
+	p := connection.Network().WebPort
+	handler := http.HandlerFunc(s.srv.serveWeb)
 	cfg := servercfg.Current()
 
 	var tlsConfig *tls.Config
@@ -52,43 +68,58 @@ func (s *WebServer) Start() error {
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
 	}
 
-	if tool.WebServerListener != nil {
-		_ = tool.WebServerListener.Close()
-		tool.WebServerListener = nil
-	}
 	lAddr := &net.TCPAddr{IP: net.ParseIP(ip), Port: p}
-	tool.WebServerListener = conn.NewVirtualListener(lAddr)
+	virtual := conn.NewVirtualListener(lAddr)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = virtual.Close()
+		return net.ErrClosed
+	}
+	plain := &http.Server{Handler: handler, ErrorLog: slogx.HTTPErrorLog(webLog, "web")}
+	s.virtual = virtual
+	s.servers = append(s.servers, plain)
+	s.mu.Unlock()
+	s.srv.bridge.SetWebListener(virtual)
 	targets := []httpServeTarget{{
-		listener: tool.WebServerListener,
-		serve: func(l net.Listener) error {
-			return http.Serve(l, handler)
-		},
+		listener: virtual,
+		serve:    plain.Serve,
 	}}
 
 	if p > 0 {
-		if l, err := connection.GetWebManagerListener(); err == nil {
-			s.tcpListener = l
-			if tlsConfig != nil {
-				targets = append(targets, httpServeTarget{
-					listener: l,
-					serve: func(l net.Listener) error {
-						srv := &http.Server{Handler: handler, TLSConfig: tlsConfig}
-						return srv.ServeTLS(l, "", "")
-					},
-				})
-			} else {
-				targets = append(targets, httpServeTarget{
-					listener: l,
-					serve: func(l net.Listener) error {
-						return http.Serve(l, handler)
-					},
-				})
-			}
+		l, err := connection.Listen(connection.KindWeb)
+		if err != nil {
+			_ = s.Close()
+			return err
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			_ = l.Close()
+			return net.ErrClosed
+		}
+		s.tcpListener = l
+		var secure *http.Server
+		if tlsConfig != nil {
+			secure = &http.Server{Handler: handler, TLSConfig: tlsConfig, ErrorLog: slogx.HTTPErrorLog(webLog, "web_tls")}
+			s.servers = append(s.servers, secure)
+		}
+		s.mu.Unlock()
+		if secure != nil {
+			targets = append(targets, httpServeTarget{
+				listener: l,
+				serve: func(l net.Listener) error {
+					return secure.ServeTLS(l, "", "")
+				},
+			})
 		} else {
-			logs.Error("%v", err)
+			targets = append(targets, httpServeTarget{
+				listener: l,
+				serve:    plain.Serve,
+			})
 		}
 	} else {
-		logs.Info("web_port=0: only virtual listener is active (plain HTTP)")
+		webLog.Info("only virtual listener active", "route", "web", "reason", "no_port")
 	}
 
 	return serveHTTPListeners(targets...)
@@ -111,15 +142,20 @@ func loadCertPair(prefix, certFile, keyFile string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	cert, err := tls.X509KeyPair([]byte(certContent), []byte(keyContent))
+	cert, err := tlsconn.ParseKeyPair([]byte(certContent), []byte(keyContent))
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("%s certificate: %w", prefix, err)
 	}
+	file := certFile
+	if strings.Contains(file, "-----BEGIN") {
+		file = "" // inline PEM
+	}
+	httpproxy.LogCertLoaded(prefix, "", file, &cert)
 	return cert, nil
 }
 
 func loadWebPEM(name, value, header string) (string, error) {
-	content, err := common.GetCertContent(value, header)
+	content, err := crypt.GetCertContent(value, header)
 	if err != nil {
 		return "", fmt.Errorf("%s %q: %w", name, value, err)
 	}
@@ -129,26 +165,35 @@ func loadWebPEM(name, value, header string) (string, error) {
 	return content, nil
 }
 
+// Close closes the listeners of the web manager; Start then returns.
 func (s *WebServer) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
 	if s.tcpListener != nil {
 		_ = s.tcpListener.Close()
 	}
-	if tool.WebServerListener != nil {
-		_ = tool.WebServerListener.Close()
-		tool.WebServerListener = nil
+	if s.virtual != nil {
+		s.srv.bridge.SetWebListener(nil)
+		_ = s.virtual.Close()
+	}
+	for _, hs := range s.servers {
+		_ = hs.Close()
 	}
 	return nil
 }
 
-func NewWebServer(bridge *bridge.Bridge) *WebServer {
-	s := new(WebServer)
-	s.Bridge = bridge
-	return s
+// NewWebServer returns the web manager of srv.
+func NewWebServer(srv *Server) *WebServer {
+	return &WebServer{srv: srv}
 }
 
+// serveHTTPListeners serves the targets until one of them stops, closes the
+// others and returns the first error once all of them have returned.
 func serveHTTPListeners(targets ...httpServeTarget) error {
 	errCh := make(chan error, 1)
 	var once sync.Once
+	var wg sync.WaitGroup
 
 	closeAll := func() {
 		for _, target := range targets {
@@ -162,14 +207,16 @@ func serveHTTPListeners(targets ...httpServeTarget) error {
 		if target.listener == nil || target.serve == nil {
 			continue
 		}
-		go func(target httpServeTarget) {
+		wg.Go(func() {
 			err := target.serve(target.listener)
 			once.Do(func() {
 				closeAll()
 				errCh <- err
 			})
-		}(target)
+		})
 	}
-
+	wg.Wait()
 	return <-errCh
 }
+
+var webLog = slogx.Module("web")

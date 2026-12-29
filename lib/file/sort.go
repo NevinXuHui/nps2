@@ -3,6 +3,8 @@ package file
 import (
 	"sort"
 	"sync"
+
+	"github.com/djylb/nps/lib/model"
 )
 
 // sortClientByKey returns the ids of the clients in m sorted by their inlet
@@ -15,8 +17,8 @@ func sortClientByKey(m *sync.Map, sortKey, order string) (res []int) {
 		value int64
 	}
 	var list []entry
-	m.Range(func(_, value interface{}) bool {
-		c, ok := value.(*Client)
+	m.Range(func(_, value any) bool {
+		c, ok := value.(*model.Client)
 		if !ok || c == nil {
 			return true
 		}

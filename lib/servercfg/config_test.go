@@ -149,7 +149,8 @@ func TestReload(t *testing.T) {
 	if err := os.WriteFile(path, []byte("name=after\n"), 0o600); err != nil {
 		t.Fatalf("rewrite config: %v", err)
 	}
-	if err := Reload(); err != nil {
+	if r := Reload(); !r.OK() {
+		err := r.Error
 		t.Fatalf("Reload() error = %v", err)
 	}
 	if got := String("name"); got != "after" {
@@ -297,5 +298,41 @@ func TestInstanceKeyPathRelativeToLoadedConfig(t *testing.T) {
 		if got := Current().Web.InstanceKeyFile; got != want {
 			t.Fatalf("key path: %q, want %q", got, want)
 		}
+	}
+}
+
+// The shipped nps.conf opens the mixed port alone and uses no key of an
+// earlier version.
+func TestShippedConfigMixedPortOnly(t *testing.T) {
+	resetTestState(t)
+	if err := Load(filepath.Join("..", "..", "conf", "nps.conf")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Current()
+	n, b := cfg.Network, cfg.Bridge
+	if n.MixPort != 8024 || n.MixPlain || !n.MixLegacy || n.BridgeGeneric || n.BridgeKCPQUIC {
+		t.Fatalf("mixed port: %+v", n)
+	}
+	if n.BridgePort|n.BridgeTCPPort|n.BridgeKCPPort|n.BridgeQUICPort|n.BridgeTLSPort|n.BridgeWSPort|n.BridgeWSSPort != 0 {
+		t.Fatalf("a per-protocol port is set: %+v", n)
+	}
+	if b.ServerTCPEnabled || b.ServerKCPEnabled || b.ServerQUICEnabled || b.ServerTLSEnabled || b.ServerWSEnabled || b.ServerWSSEnabled {
+		t.Fatalf("a per-protocol listener is on: %+v", b)
+	}
+	if len(cfg.Legacy) != 0 {
+		t.Fatalf("legacy warnings: %v", cfg.Legacy)
+	}
+}
+
+func TestINIValueKeepsCommentCharacters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nps.conf")
+	if err := os.WriteFile(path, []byte("# comment\nweb_username=admin\nweb_password=a!@#$%^&*();b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := Current().Web.Password; got != "a!@#$%^&*();b" {
+		t.Fatalf("web_password = %q", got)
 	}
 }

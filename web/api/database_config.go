@@ -4,8 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/runenv"
 	"github.com/djylb/nps/lib/storage"
 )
 
@@ -16,7 +15,7 @@ func (a *App) databaseDefaults() (storage.Settings, string) {
 
 func (a *App) DatabaseConfig(c Context) {
 	defaults, envName := a.databaseDefaults()
-	saved, err := storage.Resolve(common.GetRunPath(), defaults, envName)
+	saved, err := storage.Resolve(runenv.GetRunPath(), defaults, envName)
 	if err != nil {
 		c.RespondJSON(500, map[string]string{"error": "无法读取数据库配置，请检查服务端配置文件"})
 		return
@@ -31,11 +30,11 @@ func (a *App) DatabaseConfig(c Context) {
 		c.RespondJSON(500, map[string]string{"error": "当前连接格式无法显示，请检查服务端配置"})
 		return
 	}
-	cluster := file.ClusterEnabled()
+	cluster := a.Services.Backend.ClusterEnabled()
 	if cluster {
 		activeView.Editable, savedView.Editable = false, false
 	}
-	c.RespondJSON(200, map[string]any{"active": activeView, "saved": savedView, "restart_required": !storage.Equivalent(active, saved), "cluster": cluster, "read_only": cluster, "node": file.ClusterNode()})
+	c.RespondJSON(200, map[string]any{"active": activeView, "saved": savedView, "restart_required": !storage.Equivalent(active, saved), "cluster": cluster, "read_only": cluster, "node": a.Services.Backend.ClusterNode()})
 }
 
 func databaseInput(c Context) storage.ConnectionInput {
@@ -45,7 +44,7 @@ func databaseInput(c Context) storage.ConnectionInput {
 func (a *App) TestDatabase(c Context) { a.configureDatabase(c, false) }
 func (a *App) SaveDatabase(c Context) { a.configureDatabase(c, true) }
 func (a *App) configureDatabase(c Context, save bool) {
-	if file.ClusterEnabled() {
+	if a.Services.Backend.ClusterEnabled() {
 		c.RespondJSON(409, map[string]string{"error": "集群模式下禁止在线修改或切换数据库连接"})
 		return
 	}
@@ -53,7 +52,7 @@ func (a *App) configureDatabase(c Context, save bool) {
 	defaults, envName := a.databaseDefaults()
 	ctx, cancel := context.WithTimeout(c.BaseContext(), 7*time.Second)
 	defer cancel()
-	next, err := storage.Configure(ctx, common.GetRunPath(), defaults, envName, databaseInput(c), save)
+	next, err := storage.Configure(ctx, runenv.GetRunPath(), defaults, envName, databaseInput(c), save)
 	if err != nil {
 		c.RespondJSON(400, map[string]string{"error": err.Error()})
 		return
@@ -68,7 +67,7 @@ func (a *App) configureDatabase(c Context, save bool) {
 	}
 	if save {
 		message = "配置已保存，重启远程管理服务 后生效；未自动迁移数据"
-		a.Emit(c, Event{Name: "database.configuration.saved", Resource: "database", Action: "save"})
+
 	}
 	c.RespondJSON(200, map[string]any{"message": message, "restart_required": save && !storage.Equivalent(active, next)})
 }

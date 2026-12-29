@@ -80,16 +80,18 @@ func TestClusterReviewRuntime(t *testing.T) {
 		return
 	}
 	backend := &reviewCommandBackend{}
-	if err := file.ConfigureCluster(backend, "a"); err != nil {
+	db := file.New(t.TempDir())
+	if err := db.JsonDb.ConfigureCluster(backend, "a"); err != nil {
 		t.Fatal(err)
 	}
-	db := file.GetDb()
+	srv := New(db, Config{CoreEntry: stubEntry{}, DisconnectTimeout: 30})
+	defer srv.Close()
 	db.JsonDb.RunPath = t.TempDir()
 	c := &file.Client{Id: 1, Flow: &file.Flow{}}
 	db.JsonDb.Clients.Store(1, c)
 	if scenario == "nostore" {
-		Bridge = bridge.NewTunnel(&RunList, 30)
-		Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
+
+		srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -100,8 +102,8 @@ func TestClusterReviewRuntime(t *testing.T) {
 		if err := db.NewTask(task); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { closeClusterTask(task.Id) })
-		if err := StartTask(task.Id); err != nil {
+		t.Cleanup(func() { srv.closeClusterTask(task.Id) })
+		if err := srv.StartTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
 		probe, err := net.Listen("tcp", listener.Addr().String())
@@ -109,7 +111,7 @@ func TestClusterReviewRuntime(t *testing.T) {
 			_ = probe.Close()
 			t.Fatal("NoStore StartTask did not bind its port")
 		}
-		if err := StopServer(task.Id); err != nil {
+		if err := srv.StopTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
 		probe, err = net.Listen("tcp", listener.Addr().String())
@@ -117,10 +119,10 @@ func TestClusterReviewRuntime(t *testing.T) {
 			t.Fatalf("NoStore StopServer left listener: %v", err)
 		}
 		_ = probe.Close()
-		if err := StartTask(task.Id); err != nil {
+		if err := srv.StartTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
-		if err := DelTask(task.Id); err != nil {
+		if err := srv.DeleteTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
 		probe, err = net.Listen("tcp", listener.Addr().String())
@@ -128,7 +130,7 @@ func TestClusterReviewRuntime(t *testing.T) {
 			t.Fatalf("NoStore DelTask left listener: %v", err)
 		}
 		_ = probe.Close()
-		if _, ok := RunList.Load(task.Id); ok {
+		if _, ok := srv.tasks.Load(task.Id); ok {
 			t.Fatal("NoStore service survived deletion")
 		}
 		return
@@ -140,7 +142,7 @@ func TestClusterReviewRuntime(t *testing.T) {
 	task, _ = db.GetTask(1)
 	task.Flow.Add(100, 0)
 	if scenario == "rebind" {
-		Bridge = bridge.NewTunnel(&sync.Map{}, 30)
+
 		host := &file.Host{Id: 2, Node: "a", Client: c, Host: "rebind.example", Flow: &file.Flow{InletFlow: 7}, Target: &file.Target{}}
 		db.JsonDb.Hosts.Store(host.Id, host)
 		var wg sync.WaitGroup
@@ -168,9 +170,9 @@ func TestClusterReviewRuntime(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 300; i++ {
-				GetTunnel(0, 0, "secret", 1, "", "Client.VerifyKey", "asc")
-				GetHostList(0, 0, 1, "", "Client.IsConnect", "asc")
-				dealClientData()
+				srv.ListTunnels(0, 0, "secret", 1, "", "Client.VerifyKey", "asc")
+				srv.ListHosts(0, 0, 1, "", "Client.IsConnect", "asc")
+				srv.dealClientData()
 				_ = file.ClusterRuntimeRows(db.JsonDb)
 			}
 		}()
@@ -191,24 +193,24 @@ func TestClusterReviewRuntime(t *testing.T) {
 		return
 	}
 	if scenario == "lists" {
-		Bridge = bridge.NewTunnel(&sync.Map{}, 30)
+
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 100; i++ {
-				applyClusterTask(task)
-				_ = publishClusterRuntime()
+				srv.applyClusterTask(task)
+				_ = srv.publishClusterRuntime()
 			}
 		}()
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 100; i++ {
-				GetTunnel(0, 0, "secret", 1, "", "RunStatus", "asc")
+				srv.ListTunnels(0, 0, "secret", 1, "", "RunStatus", "asc")
 			}
 		}()
 		wg.Wait()
-		closeClusterTask(task.Id)
+		srv.closeClusterTask(task.Id)
 		return
 	}
 	backend.commands = []cluster.Command{{ID: 11, Node: "a", Action: "reset_flow", Kind: "tasks", ObjectID: 1}}
@@ -222,14 +224,14 @@ func TestClusterReviewRuntime(t *testing.T) {
 					t.Fatalf("unexpected panic: %v", value)
 				}
 			}()
-			_ = processClusterCommands()
+			_ = srv.processClusterCommands()
 		}()
 		if task.Flow.Values().InletFlow != 0 {
 			t.Fatal("first reset not applied")
 		}
 		task.Flow.Add(17, 0)
 		backend.finishFailure, backend.runtimeFailure, backend.crashRuntime = false, false, false
-		if err := processClusterCommands(); err != nil {
+		if err := srv.processClusterCommands(); err != nil {
 			t.Fatal(err)
 		}
 		if task.Flow.Values().InletFlow != 17 {
@@ -245,21 +247,21 @@ func TestClusterReviewRuntime(t *testing.T) {
 		}
 		return
 	}
-	file.SetClusterHooks(file.ClusterHooks{Before: func(kind string, id int) {
+	db.JsonDb.SetClusterHooks(file.ClusterHooks{Before: func(kind string, id int) {
 		if kind == "tasks" {
-			closeClusterTask(id)
+			srv.closeClusterTask(id)
 		}
 	}, After: func(kind string, id int, deleted bool) {
 		if kind == "tasks" && !deleted {
 			v, _ := db.GetTask(id)
-			applyClusterTask(v)
+			srv.applyClusterTask(v)
 		}
 	}})
 	blocked := &reviewBlockedService{entered: make(chan struct{}), release: make(chan struct{})}
-	RunList.Store(task.Id, blocked)
+	srv.tasks.Store(task.Id, blocked)
 	backend.commands[0].Action = "restart_task"
 	commandDone := make(chan error, 1)
-	go func() { commandDone <- processClusterCommands() }()
+	go func() { commandDone <- srv.processClusterCommands() }()
 	select {
 	case <-blocked.entered:
 	case <-time.After(time.Second):
@@ -288,8 +290,8 @@ func TestClusterReviewRuntime(t *testing.T) {
 	if err := <-configDone; err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := RunList.Load(task.Id); ok {
-		closeClusterTask(task.Id)
+	if _, ok := srv.tasks.Load(task.Id); ok {
+		srv.closeClusterTask(task.Id)
 		t.Fatal("stale restart survived disable/delete")
 	}
 }

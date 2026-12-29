@@ -7,6 +7,145 @@
 
 ## Stable
 
+### v0.35.8 (2026-12-06)
+- 新增 `nps geo` 命令
+- 访问控制名单支持 `asn:` 规则
+- 客户端可向服务端提供安装 ID
+- 客户端列表详情显示客户端平台
+- 客户端请求标识带上版本
+- 客户端短暂断线时保持短暂等待
+- 域名转发默认不限制等待响应时间
+- 客户端详情显示 UDP 丢包详情
+- 客户端日志记录更详细信息
+- 调整面板列表排版内容布局
+- 修复域名详情中显示转义字符
+- 修复 macOS 上网络变化误判
+- 修复客户端详情自动刷新与刷新按钮
+- 优化 Windows 7 构建脚本
+- 自动发布到 AUR 软件包
+- 修复多路复用偶发卡住
+- 更新相关依赖包
+
+### v0.35.7 (2026-11-30)
+- 域名转发路由支持正则
+- 通配域名可作用到子域名
+- URL 重写改为路径模板
+- 域名列表管理页面重做
+- 管理页面统一列表与表单交互
+- 调整域名转发配置页面逻辑
+- 新增客户端后直接进入启动命令页
+- TCP/UDP 列表显示可复制的地址
+- 客户端列表新增状态显示
+- 客户端自动优化连接选择
+- P2P 打洞改用新版打洞库
+- 升级包签名只保留主要版本
+- 在线更新支持配置镜像源
+- 压缩算法改为 zstd/snappy
+- HTTP/2、HTTP/3 错误请求返回 421
+- 修复禁用客户端后连接偶尔未断开
+- 更新相关依赖包
+
+### v0.35.6 (2026-11-23)
+- 优化连接调度
+- 优化协程资源占用
+- 优化健康检查下发
+- 优化 UDP 隧道转发
+- 客户端错时重连减少冲击
+- 客户端重连支持复用 TLS 会话
+- 修复本地监听端口被占用时重试逻辑
+- UDP 隧道新增 `proxy_protocol_each` 选项
+- 更新相关依赖包
+
+### v0.35.5 (2026-11-19)
+- 客户端详情显示具体连接承载信息
+- 优化启动命令生成页面使用
+- 优化日志输出
+- 更新相关依赖包
+
+### v0.35.4 (2026-11-19)
+- 优化降低压缩连接内存占用
+- 小内存设备自动设置内存软上限
+- 客户端详情显示每条管道信息
+- “代理到服务端本地”改名为“由服务端连接目标”
+- 多路径 `dirs` 改为方向偏好
+- 目标访问控制同时按 NAT64、6to4 地址内嵌的 IPv4 判断
+- 未认证连接按来源网段（IPv4 /24、IPv6 /56）限制
+- 自动 HTTPS 改用 308 跳转
+- 错误页支持 `$status` 占位符
+- pprof 默认只监听本机
+- 启动命令生成页面支持复制启动链接
+- 更新相关依赖包
+
+### v0.35.3 (2026-11-16)
+- 恢复旧客户端的点对点访问兼容
+- 修复服务端重启后客户端重连缓慢
+- 客户端重连改为指数退避，连接失败显示原因
+- 修复配置文件中密码含 `#`、`;` 被截断
+- 配置值后面不再支持写注释
+- 域名转发只信任受信代理传来的转发头
+- 自动 CORS 添加 `Vary: Origin`
+- 健康检查接受 2xx、3xx 状态码
+- Windows 服务异常退出后自动重启
+- 仪表盘添加检查更新按钮
+- 启动命令生成页面默认监听本地
+- 更新相关依赖包
+
+### v0.35.2 (2026-11-13)
+- 点对点访问隧道支持禁用中转
+- 客户端详情显示更多信息
+- npc 添加 `role` 参数
+- npc 添加 `-launch_url_access` 参数
+- 优化启动命令生成页面
+- `bridge_addr` 支持填写端口
+- 修复优化卸载功能
+- 更新相关依赖包
+
+### v0.35.1 (2026-11-10)
+- 修复点对点访问 vkey 冲突
+- 添加 vkey 认证失败日志输出
+- 移除配置文件内默认密码
+- 更新相关依赖包
+
+### v0.35.0 (2026-11-09)
+
+**升级必读**
+- 只升级 nps 时，旧版 npc 在兼容范围内继续可用（保证 `tcp`、`tls` 连接和 TCP 隧道，范围见 docs/reference/versioning.md）；npc 0.35 只使用新协议，不能连接旧版服务端，请先升级 nps，再升级 npc；步骤和回退见 docs/guide/server/upgrade.md
+- **不兼容**：npc 移除 `-proto_version`（带着时忽略并告警）；`nps reload` 命令移除；Web/API 不再接受 `mode=p2p`，`-launch` 只接受新写法；`ip_limit`、`allow_secret_local`、`allow_secret_link` 移除；健康检查改由服务端配置，旧版 npc 自配的检查被忽略；旧版 npc 不能参与新的点对点访问（访问端被拒绝，提供端只能被中转）
+- 已弃用但照常读取：`bridge_port` 与各协议端口（`bridge_*_port` 等）、KCP（npc 写 `kcp` 时告警并改用 `quic`）、在客户端配置里定义隧道（含 `file`、`p2p` 段）、`-server`/`-vkey`/`-type`/`-config`、`-password` 与单条点对点访问的旧参数；新配置请用 `mix_port`、`-launch`、`-L`
+- 旧配置自动换算并在日志里告警：`mode=p2p` 任务、`[p2p...]` 节、`target_type`、`fallback_secret`、旧的 `local_type` 取值、`-disable_p2p`、`-tls_enable`，以及 nps 存储和面板导入里的 `p2p`、`socks5`、`httpProxy`、`file` 隧道（点对点密钥不变）。第一次启动会把换算结果写回数据文件，升级前请备份 `conf`；对照表见 docs/guide/tunnels/secret.md
+- nps、npc 遇到不认识的命令行参数时忽略并告警，不再拒绝启动，已安装的服务升级后不会因旧参数起不来；已无作用的 `-stun_addr`、`-p2p_type`、`-log_daily`、`-log_color`、`new_protocol` 同样忽略并告警
+
+**新增**
+- 新的核心协议，建立在 zmux 之上：支持一条连接内多条路径同时传输（`pipes=multi`）和连接中断后的会话恢复（`session_resume_timeout`）；上行分配方式 `scheduler_up`、服务端 `client_max_pipes` 等见 docs/reference/features-transport.md
+- 混合端口 `mix_port`：一个端口号的 TCP 承接 `tls`、`wss`、`https` 与域名转发，同号 UDP 承接 `quic`；明文载体需 `mix_plain=true`；`mix_legacy` 控制是否同时接受 0.34 及更早的 npc
+- 承载方式新增 HTTP（`http`、`https`，含 WebSocket、流式、分段等多种形态）和 `type=auto`（依次尝试 `tls`、`quic`、`wss`、`https`）；可为一条连接写多条备选路径（`alt`），并支持 `proxy`、`pin` 等参数
+- npc 新增 `-launch` 快速启动，支持 `npc://` 链接、`@文件`、http(s) 网址、Base64、JSON、YAML、INI 与多条连接；环境变量 `NPC_LAUNCH` 每行一条；远程来源失败时继续使用最后一份有效内容；`npc launch pack` 生成单行 Base64，`npc launch show` 把旧参数换算成新写法；`npc install` 同样支持，见 docs/reference/npc-launch.md
+- npc 新增 `-L`/`--local`：在本机开启点对点访问监听（`tcp`、`udp`、`tcp_udp`、`mixed`、`socks5`、`http`、`transparent`），用 `access=` 指定访问密钥、`conn_mode=` 选择方式，可重复，也可写 `@文件`
+- 私密代理（secret）与 P2P 合并为“点对点访问”（隧道模式 `secret`），中转与直连由访问端 `conn_mode` 选择：`auto`（默认，打洞成功直连，否则中转并在后台重试）、`relay`、`direct`；`local_proxy=true` 在隧道开启“代理到服务器本地”且 `allow_local_proxy=true` 时让服务端连接目标；隧道详情和列表显示直连流量（入/出），中转流量单独计；新增 `visitor_vkey`，只能访问点对点隧道，设置后网页上的访问命令使用它，不必交出客户端自己的 vkey
+- 流量整形：配置 `shaping_url`（或本地 `shaping_file`）并在客户端“高级设置”开启后生效，可用 `shaping_pubkey` 校验签名；客户端页显示整形统计，见 docs/reference/server-config.md
+- 虚拟后端：npc 在本机提供的服务（如文件共享）上报到服务端，以 `service://标识` 作为 TCP 隧道或域名转发的目标；网页新增“虚拟后端”页；`file` 隧道自动变成虚拟后端加 TCP 隧道，见 docs/guide/tunnels/virtual-backend.md
+- 新增 `npc register -launch=… -time=小时`：用命令行为本机当前 IP 登记；“仅允许已登记的 IP”可在客户端、隧道、域名上单独开启，也可用登记页面和登记口令
+- 网页管理界面全面更新，客户端与点对点隧道页提供启动命令和安装命令（`-launch="npc://…"`），见 docs/reference/web-ui.md
+- 新增 `login_acl_mode`、`login_acl_rules` 限制登录和注册的来源；管理 API 新增日志查看（`/api/v1/logs/entries`）和按模块临时调级（`/api/v1/logs/override`），仅管理员；`log_memory` 设置保留条数
+- webhook 新增 `client_created`、`client_updated`、`client_deleted` 事件；域名新增最大连接数限制 `max_conn`；透明代理支持 `TPROXY`；新增调试用 `log_secrets`（npc `-log_secrets`），默认关闭
+- npc 动态库新增 `StartClient`（按 `-launch`、`-L` 同一套规则启动）和 `LastError`（取启动失败或结束的原因），见 docs/reference/npc-sdk.md
+
+**变更**
+- 日志重写：一个事件一行的 logfmt（`log_format=json` 可选 JSON），固定字段 `time level event module`，按模块设级别（如 `log_level=info,p2p=debug`），`security_log` 单独输出安全事件；默认级别由 `trace` 改为 `info`；`log_color` 无作用，忽略并告警；npc 在 OpenWrt 上作为服务运行时默认不写日志（`-log=off`），在终端手动运行时默认输出到控制台。见 docs/guide/server/logging.md
+- 更新机制：`nps update` 验证签名与新程序可运行后一次性替换，失败自动回滚；`web/views`、`web/static` 改为覆盖，包内文件新增或覆盖，用户放入的自定义文件保留；`update`、`update-force`、网页更新不跨大版本，大版本升级需手动进行
+- 重载配置改为发送 `SIGUSR1`，或在网页“全局参数”页、`POST /api/v1/global/reload`（Windows 用后两种）；结果列出已生效和需重启的配置键
+- 初始 `conf/nps.conf` 重写为精简文件，只开混合端口 `mix_port=8024`，不再含 `bridge_*_port`，不启用 KCP；初始 `conf/npc.conf` 仍是默认配置文件，只含 `[common]`（`conn_type=tls`）和一个注释掉的点对点访问示例；不再附带 `multi_account.conf`；升级不覆盖已有文件
+- `npc install` 不再把 vkey 等写进服务定义，改写到安装目录 `conf/` 下仅属主可读的文件，服务以 `-launch=@文件` 运行；已安装的服务需重新 install 才生效
+- npc 只给了 `-server`、`-vkey` 其中之一时报错并指出缺哪个；nps 遇到未知子命令时打印用法并以状态码 2 退出；nps、npc 新增 `version` 子命令；systemd 服务增加 `Wants=network-online.target`，需重新安装生效
+
+**修复**
+- 带 PROXY 头的域名后端连接不再复用，避免后续访问者地址错误
+- HTTP/HTTPS/HTTP3 监听失败时不再退出整个 nps；配置模式下单个端口冲突只让该隧道或域名失败，不再断开整个客户端
+- 同一 `vkey` 的多个 npc 发布相同隧道或域名时在实例间轮询，一个实例离线或配置交换失败只影响它自己
+- 编辑隧道后继续累计流量；数据文件解析失败时保留 `.bad` 备份
+- npc 重连时重新解析服务器地址，配置交换不再在静默断开的链路上永久阻塞；`dns_server` 不可达时回退到系统 DNS
+- HTTPS 在 TLS 握手前检查全局来源名单；点对点访问遵守目标名单
+
 ### v0.34.10 (2026-10-20)
 - 新增`update-force`命令强制更新至最新发布版本
 - Web Cookie 改用持久化随机实例密钥

@@ -1,39 +1,51 @@
 package routers
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/crypt"
+	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/runenv"
 	webapi "github.com/djylb/nps/web/api"
 	"github.com/djylb/nps/web/framework"
+	webservice "github.com/djylb/nps/web/service"
 	"github.com/djylb/nps/web/ui"
+	"github.com/djylb/slogx"
 	"github.com/gin-gonic/gin"
 )
 
-func Init() http.Handler {
-	state := NewState(nil)
+// Init returns the handler of the web manager acting on the store db and on
+// runtime, the running server; the login encrypts credentials to identity.
+func Init(db *file.DbUtils, identity *crypt.Identity, runtime webservice.Runtime) (http.Handler, error) {
+	state := NewState(webapi.NewWithOptions(nil, webapi.Options{Store: db, Identity: identity, Runtime: runtime}))
 	cfg := state.CurrentConfig()
 
-	ui.SetRoot(filepath.Join(common.GetRunPath(), "web", "views"))
+	ui.SetRoot(filepath.Join(runenv.GetRunPath(), "web", "views"))
 	framework.SetSessionConfigProvider(state.CurrentConfig)
 	if err := framework.InitSessionStore(cfg); err != nil {
-		panic(err)
+		return nil, fmt.Errorf("init session store: %w", err)
 	}
 
 	engine := gin.New()
+	// The visitor address comes from webapi.VisitorIP; forwarding headers
+	// are not trusted from any peer.
+	_ = engine.SetTrustedProxies(nil)
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
 	engine.HandleMethodNotAllowed = false
-	engine.Use(gin.Recovery())
+	engine.Use(gin.RecoveryWithWriter(slogx.StdLogger(slogx.Module("web"), slog.LevelError).Writer()))
+	engine.Use(versionHeaderMiddleware())
 	if !cfg.Web.SkipGlobalIPACL {
 		engine.Use(globalFirewallMiddleware(state))
 	}
 	engine.NoRoute(unknownRouteHandler(cfg.Web.CloseOnNotFound))
 	engine.NoMethod(unknownRouteHandler(cfg.Web.CloseOnNotFound))
 
-	engine.Static(joinBase(cfg.Web.BaseURL, "/static"), filepath.Join(common.GetRunPath(), "web", "static"))
+	engine.Group("", staticCacheMiddleware()).Static(joinBase(cfg.Web.BaseURL, "/static"), filepath.Join(runenv.GetRunPath(), "web", "static"))
 
 	basePath := strings.TrimRight(strings.TrimSpace(cfg.Web.BaseURL), "/")
 	group := engine.Group(basePath)
@@ -51,7 +63,7 @@ func Init() http.Handler {
 	}
 	protected.GET("/", redirectToIndex(state))
 
-	return engine
+	return engine, nil
 }
 
 func unknownRouteHandler(closeOnNotFound bool) gin.HandlerFunc {

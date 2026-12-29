@@ -26,7 +26,7 @@ func TestPinFingerprint(t *testing.T) {
 }
 
 func TestGetCertFingerprintIsLeafSHA256(t *testing.T) {
-	cert, err := newSelfSigned("example.com", "Example")
+	cert, err := newSelfSigned("example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,12 @@ func TestGetCertFingerprintIsLeafSHA256(t *testing.T) {
 	}
 }
 
-func TestInitTlsSelfSignedRSA(t *testing.T) {
-	InitTls(tls.Certificate{})
+func TestNewIdentitySelfSignedRSA(t *testing.T) {
+	id, err := NewIdentity(tls.Certificate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := id.Cert
 	key, ok := cert.PrivateKey.(*rsa.PrivateKey)
 	if !ok {
 		t.Fatalf("private key is %T, want *rsa.PrivateKey", cert.PrivateKey)
@@ -48,20 +52,23 @@ func TestInitTlsSelfSignedRSA(t *testing.T) {
 	if key.N.BitLen() != 2048 {
 		t.Fatalf("RSA key has %d bits", key.N.BitLen())
 	}
-	if rsaKey != key {
+	if id.rsaKey != key {
 		t.Fatal("login RSA key is not the certificate's key")
 	}
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if leaf.Subject.CommonName == "" || len(leaf.Subject.Organization) != 1 {
-		t.Fatalf("subject %v lacks common name or organization", leaf.Subject)
+	if len(leaf.RawSubject) != 2 || len(leaf.RawIssuer) != 2 { // an empty SEQUENCE
+		t.Fatalf("subject % x, issuer % x: want both empty", leaf.RawSubject, leaf.RawIssuer)
 	}
-	if !slices.Equal(leaf.DNSNames, []string{leaf.Subject.CommonName}) {
-		t.Fatalf("DNS names %v, want the common name", leaf.DNSNames)
+	if len(leaf.DNSNames) != 1 {
+		t.Fatalf("DNS names %v, want one", leaf.DNSNames)
 	}
-	if validFor := leaf.NotAfter.Sub(time.Now()); validFor < 9*365*24*time.Hour {
+	if leaf.SerialNumber.Sign() <= 0 || leaf.SerialNumber.BitLen() < 64 {
+		t.Fatalf("serial number %v is not a large positive number", leaf.SerialNumber)
+	}
+	if validFor := time.Until(leaf.NotAfter); validFor < 9*365*24*time.Hour {
 		t.Fatalf("certificate is valid for only %v", validFor)
 	}
 	if leaf.KeyUsage&x509.KeyUsageKeyEncipherment == 0 || leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
@@ -70,7 +77,7 @@ func TestInitTlsSelfSignedRSA(t *testing.T) {
 	if !slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}) {
 		t.Fatalf("extended key usage %v", leaf.ExtKeyUsage)
 	}
-	pubPEM, err := GetRSAPublicKeyPEM()
+	pubPEM, err := id.RSAPublicKeyPEM()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +91,47 @@ func TestInitTlsSelfSignedRSA(t *testing.T) {
 	}
 	if !key.PublicKey.Equal(pub) {
 		t.Fatal("public key PEM is not the certificate's key")
+	}
+}
+
+func TestSelfSignedCertificatesDiffer(t *testing.T) {
+	a, err := NewIdentity(tls.Certificate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewIdentity(tls.Certificate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	la, _ := x509.ParseCertificate(a.Cert.Certificate[0])
+	lb, _ := x509.ParseCertificate(b.Cert.Certificate[0])
+	if la.SerialNumber.Cmp(lb.SerialNumber) == 0 {
+		t.Fatal("two certificates share a serial number")
+	}
+}
+
+// A client that does not verify, or pins the fingerprint, still completes
+// the handshake with an empty-subject certificate.
+func TestSelfSignedHandshake(t *testing.T) {
+	cert, err := newSelfSigned("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []*tls.Config{{InsecureSkipVerify: true}, NewPinnedTlsClientConfig(GetCertFingerprint(cert))} {
+		c, s := net.Pipe()
+		srv := tls.Server(s, &tls.Config{Certificates: []tls.Certificate{cert}})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = srv.Handshake()
+			_ = srv.Close()
+		}()
+		err := tls.Client(c, cfg).Handshake()
+		_ = c.Close()
+		<-done
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
 	}
 }
 
@@ -107,7 +155,7 @@ func TestAddTrustedCertReplacesPin(t *testing.T) {
 }
 
 func TestNewPinnedTlsClientConfig(t *testing.T) {
-	serverCert, err := newSelfSigned("example.com", "Example")
+	serverCert, err := newSelfSigned("example.com")
 	if err != nil {
 		t.Fatal(err)
 	}

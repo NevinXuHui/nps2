@@ -7,21 +7,20 @@ import (
 
 	"github.com/djylb/nps/lib/cluster"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/server"
 )
 
-func newResourceNode(requested string) (string, error) {
-	if !file.ClusterEnabled() {
+func (b Backend) newResourceNode(requested string) (string, error) {
+	if !b.ClusterEnabled() {
 		return "", nil
 	}
 	node := strings.TrimSpace(requested)
 	if node == "" {
-		return file.ClusterNode(), nil
+		return b.ClusterNode(), nil
 	}
-	if node == file.ClusterNode() {
+	if node == b.ClusterNode() {
 		return node, nil
 	}
-	nodes, err := server.ClusterNodeView()
+	nodes, err := b.ClusterBackendStore().Nodes()
 	if err != nil {
 		return "", err
 	}
@@ -32,30 +31,30 @@ func newResourceNode(requested string) (string, error) {
 	}
 	return "", errors.New("unknown cluster node")
 }
-func queueResourceCommand(node, action, kind string, id int) (int64, error) {
-	return server.ClusterCommand(node, action, kind, id)
+func (b Backend) queueResourceCommand(node, action, kind string, id int) (int64, error) {
+	return b.ClusterBackendStore().Enqueue(node, action, kind, id, []byte("{}"))
 }
-func clientCommandNode(client *file.Client, explicit string) string {
+func (b Backend) clientCommandNode(client *file.Client, explicit string) string {
 	if explicit != "" {
 		return explicit
 	}
 	if client.IsConnect {
-		return file.ClusterNode()
+		return b.ClusterNode()
 	}
 	for _, node := range client.Nodes {
-		if node.Node == file.ClusterNode() && node.Online {
+		if node.Node == b.ClusterNode() && node.Online {
 			return node.Node
 		}
 	}
 	if client.Node != "" {
 		return client.Node
 	}
-	return file.ClusterNode()
+	return b.ClusterNode()
 }
 
 // QueueClientCommand preserves resource authorization in the caller and validates an explicit node.
-func QueueClientCommand(id int, node, action string) (int64, error) {
-	client, err := DefaultBackend().repo().GetClient(id)
+func (b Backend) QueueClientCommand(id int, node, action string) (int64, error) {
+	client, err := b.Repository.GetClient(id)
 	if err != nil {
 		return 0, ErrClientNotFound
 	}
@@ -63,10 +62,10 @@ func QueueClientCommand(id int, node, action string) (int64, error) {
 		return 0, ErrVirtualClientOperation
 	}
 	if node != "" {
-		if _, err = newResourceNode(node); err != nil {
+		if _, err = b.newResourceNode(node); err != nil {
 			return 0, err
 		}
-		known := node == client.Node || node == file.ClusterNode() && client.IsConnect
+		known := node == client.Node || node == b.ClusterNode() && client.IsConnect
 		for _, status := range client.Nodes {
 			if status.Node == node {
 				known = true
@@ -76,28 +75,28 @@ func QueueClientCommand(id int, node, action string) (int64, error) {
 			return 0, errors.New("client has no state on this node")
 		}
 	}
-	return queueResourceCommand(clientCommandNode(client, node), action, "clients", id)
+	return b.queueResourceCommand(b.clientCommandNode(client, node), action, "clients", id)
 }
 
 // checkClusterRevision binds changes to the version shown to the caller.
-func checkClusterRevision(expected, current int64) error {
-	if file.ClusterEnabled() && (expected < 0 || expected != current) {
+func (b Backend) checkClusterRevision(expected, current int64) error {
+	if b.ClusterEnabled() && (expected < 0 || expected != current) {
 		return cluster.ErrConflict
 	}
 	return nil
 }
 
-func DeleteClusterObject(kind string, id int, expected int64) error {
+func (b Backend) DeleteClusterObject(kind string, id int, expected int64) error {
 	if id <= 0 {
 		return ErrVirtualClientOperation
 	}
-	return file.GetDb().JsonDb.ClusterDeleteExpected(kind, id, expected)
+	return b.Store.JsonDb.ClusterDeleteExpected(kind, id, expected)
 }
 
 // ControlClusterObject commits a detached draft using the caller's version.
 // The result preserves accepted commands even if a later enqueue fails.
-func ControlClusterObject(kind string, id int, expected int64, mode, action string) (MutationResult, error) {
-	repo := DefaultBackend().repo()
+func (b Backend) ControlClusterObject(kind string, id int, expected int64, mode, action string) (MutationResult, error) {
+	repo := b.Repository
 	mode = strings.TrimSpace(mode)
 	switch kind {
 	case "clients":
@@ -105,18 +104,18 @@ func ControlClusterObject(kind string, id int, expected int64, mode, action stri
 		if err != nil {
 			return MutationResult{}, err
 		}
-		if err = checkClusterRevision(expected, client.Revision); err != nil {
+		if err = b.checkClusterRevision(expected, client.Revision); err != nil {
 			return MutationResult{}, err
 		}
 		if mode == "flow" {
-			return (MutationResult{}).withCommand(QueueClientCommand(id, "", "reset_flow"))
+			return (MutationResult{}).withCommand(b.QueueClientCommand(id, "", "reset_flow"))
 		}
 		if mode == "status" {
 			client.Status = action == "start"
 		} else {
 			switch mode {
 			case "flow_limit", "time_limit", "rate_limit", "conn_limit", "tunnel_limit":
-				clearClientStatus(client, mode)
+				clearClientStatus(repo, client, mode)
 			default:
 				return MutationResult{}, ErrModeRequired
 			}
@@ -126,7 +125,7 @@ func ControlClusterObject(kind string, id int, expected int64, mode, action stri
 		}
 		result := committedMutation(client.Revision)
 		if mode == "status" && !client.Status {
-			return result.withCommand(QueueClientCommand(id, "", "disconnect_client"))
+			return result.withCommand(b.QueueClientCommand(id, "", "disconnect_client"))
 		}
 		return result, nil
 	case "tasks":
@@ -134,11 +133,11 @@ func ControlClusterObject(kind string, id int, expected int64, mode, action stri
 		if err != nil {
 			return MutationResult{}, err
 		}
-		if err = checkClusterRevision(expected, tunnel.Revision); err != nil {
+		if err = b.checkClusterRevision(expected, tunnel.Revision); err != nil {
 			return MutationResult{}, err
 		}
 		if mode == "flow" {
-			return (MutationResult{}).withCommand(queueResourceCommand(tunnel.Node, "reset_flow", kind, id))
+			return (MutationResult{}).withCommand(b.queueResourceCommand(tunnel.Node, "reset_flow", kind, id))
 		}
 		switch mode {
 		case "":
@@ -163,15 +162,17 @@ func ControlClusterObject(kind string, id int, expected int64, mode, action stri
 		if err != nil {
 			return MutationResult{}, err
 		}
-		if err = checkClusterRevision(expected, host.Revision); err != nil {
+		if err = b.checkClusterRevision(expected, host.Revision); err != nil {
 			return MutationResult{}, err
 		}
 		if mode == "flow" {
-			return (MutationResult{}).withCommand(queueResourceCommand(host.Node, "reset_flow", kind, id))
+			return (MutationResult{}).withCommand(b.queueResourceCommand(host.Node, "reset_flow", kind, id))
 		}
 		switch mode {
 		case "":
 			host.IsClose = action != "start"
+		case "max_conn":
+			host.SetMaxConn(0)
 		case "upload_limit":
 			host.ClearUploadLimit()
 		case "download_limit":

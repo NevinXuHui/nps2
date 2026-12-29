@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -23,7 +24,11 @@ func (s stubSystemService) BridgeDisplay(*servercfg.Snapshot, string) BridgeDisp
 func (stubSystemService) RegisterManagementAccess(string, []int, bool) {}
 func (stubSystemService) UpdateServer() (string, error)                { return "", nil }
 func (stubSystemService) GeoDataStatus() GeoDataStatus                 { return GeoDataStatus{} }
-func (stubSystemService) UpdateGeoData() (GeoDataStatus, error) {
+func (stubSystemService) ReloadConfig() servercfg.Report               { return servercfg.Report{} }
+func (stubSystemService) ReloadShaping(context.Context) (map[string]any, error) {
+	return nil, nil
+}
+func (stubSystemService) UpdateGeoData(string) (GeoDataStatus, error) {
 	return GeoDataStatus{}, nil
 }
 
@@ -95,5 +100,24 @@ func TestManagementPageDataCarriesFeatureSwitches(t *testing.T) {
 				t.Errorf("feature %s = %v (set %v), want %v", key, got, ok, on)
 			}
 		}
+	}
+}
+
+// The pages show shaping only when the server has a shaping source.
+func TestManagementPageDataShapingEnabled(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		data := managementPageData(stubSystemService{info: SystemInfo{ShapingConfigured: on}}, PageBuildInput{Config: &servercfg.Snapshot{}})
+		if got := data["shaping_enabled"]; got != on {
+			t.Errorf("shaping_enabled = %v, want %v", got, on)
+		}
+	}
+}
+
+func TestSystemInfoShapingFollowsRuntime(t *testing.T) {
+	if (DefaultSystemService{}).Info().ShapingConfigured {
+		t.Error("no runtime: shaping configured")
+	}
+	if (DefaultSystemService{Runtime: stubRuntime{}}).Info().ShapingConfigured {
+		t.Error("runtime without a source: shaping configured")
 	}
 }

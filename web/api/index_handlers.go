@@ -1,9 +1,15 @@
 package api
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"html"
+	"time"
 
 	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+
 	"github.com/djylb/nps/lib/servercfg"
 	webservice "github.com/djylb/nps/web/service"
 )
@@ -14,6 +20,19 @@ func (a *App) DashboardStats(c Context) {
 		return
 	}
 	respondCode(c, 0)
+}
+
+// ReloadShaping fetches or reads the shaping bundle now. The answer carries
+// the state of the source in data either way; code 0 when the reload failed.
+func (a *App) ReloadShaping(c Context) {
+	ctx, cancel := context.WithTimeout(c.BaseContext(), 30*time.Second)
+	defer cancel()
+	sh, err := a.system().ReloadShaping(ctx)
+	if err != nil {
+		respondCodeData(c, 0, sh)
+		return
+	}
+	respondCodeData(c, 1, sh)
 }
 
 // Messages of UpdateServer; the dashboard reloads after serverUpdatedMsg.
@@ -51,15 +70,47 @@ func (a *App) GetTunnel(c Context) {
 		Sort:     requestEscapedString(c, "sort"),
 		Order:    requestEscapedString(c, "order"),
 	})
-	respondTable(c, tunnelRateRows(rows), count)
+	out := tunnelRateRows(rows)
+	for _, r := range out {
+		if r != nil && r.Client != nil && r.Target != nil && r.Mode != model.ModeService {
+			r.ServiceDown = !a.Services.Index.ServiceAvailable(r.Client.Id, r.Target.TargetStr)
+		}
+	}
+	respondTable(c, out, count)
+}
+
+// GetTunnelLaunch returns the saved start command form.
+func (a *App) GetTunnelLaunch(c Context) {
+	task, err := a.Services.Index.GetTunnel(requestIntValue(c, "id"))
+	if err != nil {
+		respondCode(c, 0)
+		return
+	}
+	respondCodeData(c, 1, task.LaunchForm)
+}
+
+// SaveTunnelLaunch stores the start command form; an empty form restores the default.
+func (a *App) SaveTunnelLaunch(c Context) {
+	respondLaunchSave(c, a.Services.Index.SaveTunnelLaunchForm(requestIntValue(c, "id"), requestString(c, "form")))
 }
 
 func (a *App) AddTunnel(c Context) {
-	result, err := a.Services.Index.AddTunnel(addTunnelInput(c, a.currentConfig()))
+	cfg := a.currentConfig()
+	input := tunnelInput(c, cfg)
+	input.PortSpec = requestString(c, "port")
+	if cfg != nil {
+		input.PortRangeMax = cfg.Web.TunnelPortRangeMax
+	}
+	results, err := a.Services.Index.AddTunnels(input)
 	if err != nil {
+		prefix := ""
+		var pe *webservice.PortError
+		if errors.As(err, &pe) {
+			prefix = fmt.Sprintf("port %d: ", pe.Port)
+		}
 		switch {
 		case errors.Is(err, webservice.ErrPortUnavailable):
-			ajax(c, "The port cannot be opened because it may has been occupied or is no longer allowed.", 0)
+			ajax(c, prefix+"The port cannot be opened because it may has been occupied or is no longer allowed.", 0)
 		case errors.Is(err, webservice.ErrTunnelLimitExceeded):
 			ajax(c, "The number of tunnels exceeds the limit", 0)
 		default:
@@ -68,17 +119,11 @@ func (a *App) AddTunnel(c Context) {
 		return
 	}
 
-	a.Emit(c, Event{
-		Name:     "tunnel.created",
-		Resource: "tunnel",
-		Action:   "create",
-		Fields:   map[string]interface{}{"id": result.ID, "client_id": result.ClientID, "mode": result.Mode},
-	})
-	if file.ClusterEnabled() {
-		ajaxWithID(c, "configuration committed; check owner application status", 1, result.ID)
+	if len(results) > 1 {
+		c.RespondJSON(200, StatusMessageIDResponse{Status: 1, Msg: "add success", ID: results[0].ID, Count: len(results)})
 		return
 	}
-	ajaxWithID(c, "add success", 1, result.ID)
+	c.RespondJSON(200, StatusMessageIDResponse{Status: 1, Msg: "add success", ID: results[0].ID, Warn: openProxyWarning(results[0])})
 }
 
 func (a *App) GetOneTunnel(c Context) {
@@ -86,25 +131,17 @@ func (a *App) GetOneTunnel(c Context) {
 	if tunnel, err := a.Services.Index.GetTunnel(id); err != nil {
 		respondCode(c, 0)
 	} else {
-		respondCodeData(c, 1, tunnelRateRows([]*file.Tunnel{tunnel})[0])
+		respondCodeData(c, 1, tunnelRateRows([]*model.Tunnel{tunnel})[0])
 	}
 }
 
 func (a *App) EditTunnel(c Context) {
-	result, err := a.Services.Index.EditTunnel(editTunnelInput(c, a.currentConfig()))
-	if err == nil || result.MutationResult.ConfigurationCommitted {
-		a.Emit(c, Event{
-			Name:     "tunnel.updated",
-			Resource: "tunnel",
-			Action:   "update",
-			Fields:   map[string]interface{}{"id": result.ID, "client_id": result.ClientID},
-		})
+	res, err := a.Services.Index.EditTunnel(tunnelInput(c, a.currentConfig()))
+	if a.Services.Backend.ClusterEnabled() {
+		respondClusterMutation(c, res.MutationResult, err)
+		return
 	}
 	if err != nil {
-		if file.ClusterEnabled() {
-			respondClusterMutation(c, result.MutationResult, err)
-			return
-		}
 		switch {
 		case errors.Is(err, webservice.ErrTunnelNotFound):
 			ajax(c, "modified error,the task is not exist", 0)
@@ -120,11 +157,15 @@ func (a *App) EditTunnel(c Context) {
 		return
 	}
 
-	if file.ClusterEnabled() {
-		respondClusterMutation(c, result.MutationResult, nil)
-		return
+	c.RespondJSON(200, StatusMessageResponse{Status: 1, Msg: "modified success", Warn: openProxyWarning(res)})
+}
+
+// openProxyWarning is the reply key of the warning for a saved open proxy.
+func openProxyWarning(m webservice.TunnelMutation) string {
+	if m.OpenProxy {
+		return "open proxy, anyone can use it"
 	}
-	ajax(c, "modified success", 1)
+	return ""
 }
 
 func (a *App) StopTunnel(c Context) {
@@ -147,12 +188,6 @@ func (a *App) DeleteTunnel(c Context) {
 		ajax(c, "delete error", 0)
 		return
 	}
-	a.Emit(c, Event{
-		Name:     "tunnel.deleted",
-		Resource: "tunnel",
-		Action:   "delete",
-		Fields:   map[string]interface{}{"id": id},
-	})
 	ajax(c, "delete success", 1)
 }
 
@@ -179,10 +214,6 @@ func (a *App) ClearTunnel(c Context) {
 		ajax(c, "modified fail", 0)
 		return
 	}
-	if file.ClusterEnabled() {
-		ajax(c, "configuration committed; check owner application status", 1)
-		return
-	}
 	ajax(c, "modified success", 1)
 }
 
@@ -195,7 +226,7 @@ func (a *App) HostList(c Context) {
 		Sort:     requestEscapedString(c, "sort"),
 		Order:    requestEscapedString(c, "order"),
 	})
-	respondTable(c, hostRateRows(rows), count)
+	respondTable(c, a.withRouteViews(hostRateRows(rows)), count)
 }
 
 func (a *App) GetHost(c Context) {
@@ -203,8 +234,26 @@ func (a *App) GetHost(c Context) {
 	if host, err := a.Services.Index.GetHost(id); err != nil {
 		respondCode(c, 0)
 	} else {
-		respondCodeData(c, 1, hostRateRows([]*file.Host{host})[0])
+		respondCodeData(c, 1, a.withRouteViews(hostRateRows([]*model.Host{host}))[0])
 	}
+}
+
+// CertSuggestion offers a certificate of another entry for a name. Only an
+// administrator is offered those of other clients.
+func (a *App) CertSuggestion(c Context) {
+	clientID := 0
+	if !sessionBool(c, "isAdmin") {
+		if clientID = requestIntValue(c, "client_id"); clientID == 0 {
+			respondCode(c, 0)
+			return
+		}
+	}
+	suggestion := a.Services.Index.SuggestCert(requestString(c, "host"), requestIntValue(c, "exclude_id"), clientID)
+	if suggestion == nil {
+		respondCode(c, 0)
+		return
+	}
+	respondCodeData(c, 1, suggestion)
 }
 
 func (a *App) DeleteHost(c Context) {
@@ -216,12 +265,6 @@ func (a *App) DeleteHost(c Context) {
 		ajax(c, "delete error", 0)
 		return
 	}
-	a.Emit(c, Event{
-		Name:     "host.deleted",
-		Resource: "host",
-		Action:   "delete",
-		Fields:   map[string]interface{}{"id": id},
-	})
 	ajax(c, "delete success", 1)
 }
 
@@ -265,15 +308,11 @@ func (a *App) ClearHost(c Context) {
 		ajax(c, "modified fail", 0)
 		return
 	}
-	if file.ClusterEnabled() {
-		ajax(c, "configuration committed; check owner application status", 1)
-		return
-	}
 	ajax(c, "modified success", 1)
 }
 
 func (a *App) AddHost(c Context) {
-	result, err := a.Services.Index.AddHost(addHostInput(c, a.currentConfig()))
+	result, err := a.Services.Index.AddHost(hostInput(c, a.currentConfig()))
 	if err != nil {
 		switch {
 		case errors.Is(err, webservice.ErrClientNotFound):
@@ -281,39 +320,21 @@ func (a *App) AddHost(c Context) {
 		case errors.Is(err, webservice.ErrTunnelLimitExceeded):
 			ajax(c, "The number of tunnels exceeds the limit", 0)
 		default:
-			ajax(c, "add fail"+err.Error(), 0)
+			ajax(c, "add fail: "+err.Error(), 0)
 		}
 		return
 	}
 
-	a.Emit(c, Event{
-		Name:     "host.created",
-		Resource: "host",
-		Action:   "create",
-		Fields:   map[string]interface{}{"id": result.ID, "client_id": result.ClientID},
-	})
-	if file.ClusterEnabled() {
-		ajaxWithID(c, "configuration committed; check owner application status", 1, result.ID)
-		return
-	}
-	ajaxWithID(c, "add success", 1, result.ID)
+	c.RespondJSON(200, StatusMessageIDResponse{Status: 1, Msg: "add success", ID: result.ID, Warn: a.routeWarning(result.ID)})
 }
 
 func (a *App) EditHost(c Context) {
-	result, err := a.Services.Index.EditHost(editHostInput(c, a.currentConfig()))
-	if err == nil || result.MutationResult.ConfigurationCommitted {
-		a.Emit(c, Event{
-			Name:     "host.updated",
-			Resource: "host",
-			Action:   "update",
-			Fields:   map[string]interface{}{"id": result.ID, "client_id": result.ClientID},
-		})
+	result, err := a.Services.Index.EditHost(hostInput(c, a.currentConfig()))
+	if a.Services.Backend.ClusterEnabled() {
+		respondClusterMutation(c, result.MutationResult, err)
+		return
 	}
 	if err != nil {
-		if file.ClusterEnabled() {
-			respondClusterMutation(c, result.MutationResult, err)
-			return
-		}
 		switch {
 		case errors.Is(err, webservice.ErrHostNotFound):
 			ajax(c, "modified error, the host is not exist", 0)
@@ -329,152 +350,51 @@ func (a *App) EditHost(c Context) {
 		return
 	}
 
-	if file.ClusterEnabled() {
-		respondClusterMutation(c, result.MutationResult, nil)
-		return
-	}
-	ajax(c, "modified success", 1)
+	c.RespondJSON(200, StatusMessageResponse{Status: 1, Msg: "modified success", Warn: a.routeWarning(result.ID)})
 }
 
-func addTunnelInput(c Context, cfg *servercfg.Snapshot) webservice.AddTunnelInput {
+func tunnelInput(c Context, cfg *servercfg.Snapshot) webservice.TunnelInput {
 	isAdmin := sessionBool(c, "isAdmin")
-	return webservice.AddTunnelInput{
-		Node:           requestString(c, "node"),
+	tunnel := new(model.Tunnel)
+	requestSettings(c, model.TunnelSettings, tunnel)
+	return webservice.TunnelInput{Node: requestString(c, "node"), ExpectedRevision: requestExpectedRevision(c),
+		ID:             requestIntValue(c, "id"),
+		ClientID:       requestIntValue(c, "client_id"),
 		IsAdmin:        isAdmin,
 		AllowUserLocal: indexAllowLocal(cfg, isAdmin),
-		ClientID:       requestIntValue(c, "client_id"),
-		Port:           requestIntValue(c, "port"),
-		ServerIP:       requestEscapedString(c, "server_ip"),
-		Mode:           requestEscapedString(c, "type"),
-		TargetType:     requestEscapedString(c, "target_type"),
-		Target:         requestEscapedString(c, "target"),
-		ProxyProtocol:  requestIntValue(c, "proxy_protocol"),
-		LocalProxy:     requestBoolValue(c, "local_proxy"),
-		Auth:           requestEscapedString(c, "auth"),
-		Remark:         requestEscapedString(c, "remark"),
-		Password:       requestEscapedString(c, "password"),
-		LocalPath:      requestEscapedString(c, "local_path"),
-		StripPre:       requestEscapedString(c, "strip_pre"),
-		EnableHTTP:     requestBoolValue(c, "enable_http"),
-		EnableSocks5:   requestBoolValue(c, "enable_socks5"),
-		DestACLMode:    requestIntValue(c, "dest_acl_mode"),
-		DestACLRules:   requestString(c, "dest_acl_rules"),
+		ResetFlow:      requestBoolValue(c, "flow_reset"),
 		Access:         requestAccessLists(c, ""),
-		MaxConn:        requestIntValue(c, "max_conn"),
-		UploadLimit:    requestIntValue(c, "upload_limit"),
-		DownloadLimit:  requestIntValue(c, "download_limit"),
-		FlowLimit:      int64(requestIntValue(c, "flow_limit")),
-		TimeLimit:      requestEscapedString(c, "time_limit"),
+		Tunnel:         tunnel,
 	}
 }
 
-func editTunnelInput(c Context, cfg *servercfg.Snapshot) webservice.EditTunnelInput {
+func hostInput(c Context, cfg *servercfg.Snapshot) webservice.HostInput {
 	isAdmin := sessionBool(c, "isAdmin")
-	return webservice.EditTunnelInput{
-		ExpectedRevision: requestExpectedRevision(c),
-		ID:               requestIntValue(c, "id"),
-		IsAdmin:          isAdmin,
-		AllowUserLocal:   indexAllowLocal(cfg, isAdmin),
-		ClientID:         requestIntValue(c, "client_id"),
-		Port:             requestIntValue(c, "port"),
-		ServerIP:         requestEscapedString(c, "server_ip"),
-		Mode:             requestEscapedString(c, "type"),
-		TargetType:       requestEscapedString(c, "target_type"),
-		Target:           requestEscapedString(c, "target"),
-		ProxyProtocol:    requestIntValue(c, "proxy_protocol"),
-		LocalProxy:       requestBoolValue(c, "local_proxy"),
-		Auth:             requestEscapedString(c, "auth"),
-		Remark:           requestEscapedString(c, "remark"),
-		Password:         requestEscapedString(c, "password"),
-		LocalPath:        requestEscapedString(c, "local_path"),
-		StripPre:         requestEscapedString(c, "strip_pre"),
-		EnableHTTP:       requestBoolValue(c, "enable_http"),
-		EnableSocks5:     requestBoolValue(c, "enable_socks5"),
-		DestACLMode:      requestIntValue(c, "dest_acl_mode"),
-		DestACLRules:     requestString(c, "dest_acl_rules"),
-		Access:           requestAccessLists(c, ""),
-		MaxConn:          requestIntValue(c, "max_conn"),
-		UploadLimit:      requestIntValue(c, "upload_limit"),
-		DownloadLimit:    requestIntValue(c, "download_limit"),
-		FlowLimit:        int64(requestIntValue(c, "flow_limit")),
-		TimeLimit:        requestEscapedString(c, "time_limit"),
-		ResetFlow:        requestBoolValue(c, "flow_reset"),
-	}
-}
-
-func addHostInput(c Context, cfg *servercfg.Snapshot) webservice.AddHostInput {
-	isAdmin := sessionBool(c, "isAdmin")
-	return webservice.AddHostInput{
-		Node:           requestString(c, "node"),
+	host := new(model.Host)
+	requestSettings(c, model.HostSettings, host)
+	return webservice.HostInput{Node: requestString(c, "node"), ExpectedRevision: requestExpectedRevision(c),
+		ID:             requestIntValue(c, "id"),
+		ClientID:       requestIntValue(c, "client_id"),
 		IsAdmin:        isAdmin,
 		AllowUserLocal: indexAllowLocal(cfg, isAdmin),
-		ClientID:       requestIntValue(c, "client_id"),
+		ResetFlow:      requestBoolValue(c, "flow_reset"),
 		Access:         requestAccessLists(c, ""),
-		Host:           requestEscapedString(c, "host"),
-		Target:         requestEscapedString(c, "target"),
-		ProxyProtocol:  requestIntValue(c, "proxy_protocol"),
-		LocalProxy:     requestBoolValue(c, "local_proxy"),
-		Auth:           requestEscapedString(c, "auth"),
-		Header:         requestEscapedString(c, "header"),
-		RespHeader:     requestEscapedString(c, "resp_header"),
-		HostChange:     requestEscapedString(c, "hostchange"),
-		Remark:         requestEscapedString(c, "remark"),
-		Location:       requestEscapedString(c, "location"),
-		PathRewrite:    requestEscapedString(c, "path_rewrite"),
-		RedirectURL:    requestEscapedString(c, "redirect_url"),
-		UploadLimit:    requestIntValue(c, "upload_limit"),
-		DownloadLimit:  requestIntValue(c, "download_limit"),
-		FlowLimit:      int64(requestIntValue(c, "flow_limit")),
-		TimeLimit:      requestEscapedString(c, "time_limit"),
-		Scheme:         requestEscapedString(c, "scheme"),
-		HTTPSJustProxy: requestBoolValue(c, "https_just_proxy"),
-		TLSOffload:     requestBoolValue(c, "tls_offload"),
-		AutoSSL:        requestBoolValue(c, "auto_ssl"),
-		KeyFile:        requestEscapedString(c, "key_file"),
-		CertFile:       requestEscapedString(c, "cert_file"),
-		AutoHTTPS:      requestBoolValue(c, "auto_https"),
-		AutoCORS:       requestBoolValue(c, "auto_cors"),
-		CompatMode:     requestBoolValue(c, "compat_mode"),
-		TargetIsHTTPS:  requestBoolValue(c, "target_is_https"),
+		Host:           host,
 	}
 }
 
-func editHostInput(c Context, cfg *servercfg.Snapshot) webservice.EditHostInput {
-	isAdmin := sessionBool(c, "isAdmin")
-	return webservice.EditHostInput{
-		ExpectedRevision: requestExpectedRevision(c),
-		ID:               requestIntValue(c, "id"),
-		IsAdmin:          isAdmin,
-		AllowUserLocal:   indexAllowLocal(cfg, isAdmin),
-		ClientID:         requestIntValue(c, "client_id"),
-		Access:           requestAccessLists(c, ""),
-		Host:             requestEscapedString(c, "host"),
-		Target:           requestEscapedString(c, "target"),
-		ProxyProtocol:    requestIntValue(c, "proxy_protocol"),
-		LocalProxy:       requestBoolValue(c, "local_proxy"),
-		Auth:             requestEscapedString(c, "auth"),
-		Header:           requestEscapedString(c, "header"),
-		RespHeader:       requestEscapedString(c, "resp_header"),
-		HostChange:       requestEscapedString(c, "hostchange"),
-		Remark:           requestEscapedString(c, "remark"),
-		Location:         requestEscapedString(c, "location"),
-		PathRewrite:      requestEscapedString(c, "path_rewrite"),
-		RedirectURL:      requestEscapedString(c, "redirect_url"),
-		UploadLimit:      requestIntValue(c, "upload_limit"),
-		DownloadLimit:    requestIntValue(c, "download_limit"),
-		FlowLimit:        int64(requestIntValue(c, "flow_limit")),
-		TimeLimit:        requestEscapedString(c, "time_limit"),
-		ResetFlow:        requestBoolValue(c, "flow_reset"),
-		Scheme:           requestEscapedString(c, "scheme"),
-		HTTPSJustProxy:   requestBoolValue(c, "https_just_proxy"),
-		TLSOffload:       requestBoolValue(c, "tls_offload"),
-		AutoSSL:          requestBoolValue(c, "auto_ssl"),
-		KeyFile:          requestEscapedString(c, "key_file"),
-		CertFile:         requestEscapedString(c, "cert_file"),
-		AutoHTTPS:        requestBoolValue(c, "auto_https"),
-		AutoCORS:         requestBoolValue(c, "auto_cors"),
-		CompatMode:       requestBoolValue(c, "compat_mode"),
-		TargetIsHTTPS:    requestBoolValue(c, "target_is_https"),
+// requestSettings reads the form settings of entry, a *model.Tunnel or
+// *model.Host, from the request.
+func requestSettings(c Context, settings []model.EntrySetting, entry any) {
+	for _, s := range settings {
+		if s.Form == "" {
+			continue
+		}
+		v := requestString(c, s.Form)
+		if !s.FormRaw {
+			v = html.EscapeString(v)
+		}
+		_ = s.Set(entry, v)
 	}
 }
 
@@ -488,21 +408,28 @@ func indexAllowLocal(cfg *servercfg.Snapshot, isAdmin bool) bool {
 // These response fields are snapshots in bytes/s and are never persisted.
 type tunnelRateRow struct {
 	ApplyState string `json:",omitempty"`
-	*file.Tunnel
-	NowConn      int32
+	*model.Tunnel
+	// LaunchForm is never set: it hides the tunnel's large field from lists,
+	// which only need HasLaunch to fetch it when a row is opened.
+	LaunchForm string `json:",omitempty"`
+	NowConn    int32
+	HasLaunch  bool `json:",omitempty"`
+	// ServiceDown marks a target naming a virtual service nobody reports.
+	ServiceDown  bool `json:",omitempty"`
 	UploadRate   int64
 	DownloadRate int64
 }
 
 type hostRateRow struct {
 	ApplyState string `json:",omitempty"`
-	*file.Host
+	*model.Host
+	*file.RouteView
 	NowConn      int32
 	UploadRate   int64
 	DownloadRate int64
 }
 
-func tunnelRateRows(rows []*file.Tunnel) []*tunnelRateRow {
+func tunnelRateRows(rows []*model.Tunnel) []*tunnelRateRow {
 	if rows == nil {
 		return nil
 	}
@@ -513,17 +440,19 @@ func tunnelRateRows(rows []*file.Tunnel) []*tunnelRateRow {
 		}
 		upload, download := row.CurrentRates()
 		nowConn := row.CurrentConnections()
-		snapshot, err := webservice.ClusterObjectSnapshot(row)
-		if err != nil {
-			continue
+		if row.Node != "" {
+			draft, err := webservice.ClusterObjectSnapshot(row)
+			if err != nil {
+				continue
+			}
+			row = draft
 		}
-		row = snapshot
-		result[i] = &tunnelRateRow{ApplyState: resourceApplyState(row.Node, row.Revision, row.AppliedRevision, row.ApplyError), Tunnel: row, NowConn: nowConn, UploadRate: upload, DownloadRate: download}
+		result[i] = &tunnelRateRow{ApplyState: resourceApplyState(row.Node, row.Revision, row.AppliedRevision, row.ApplyError), Tunnel: row.Clone(), HasLaunch: row.LaunchForm != "", NowConn: nowConn, UploadRate: upload, DownloadRate: download}
 	}
 	return result
 }
 
-func hostRateRows(rows []*file.Host) []*hostRateRow {
+func hostRateRows(rows []*model.Host) []*hostRateRow {
 	if rows == nil {
 		return nil
 	}
@@ -534,12 +463,14 @@ func hostRateRows(rows []*file.Host) []*hostRateRow {
 		}
 		upload, download := row.CurrentRates()
 		nowConn := row.CurrentConnections()
-		snapshot, err := webservice.ClusterObjectSnapshot(row)
-		if err != nil {
-			continue
+		if row.Node != "" {
+			draft, err := webservice.ClusterObjectSnapshot(row)
+			if err != nil {
+				continue
+			}
+			row = draft
 		}
-		row = snapshot
-		result[i] = &hostRateRow{ApplyState: resourceApplyState(row.Node, row.Revision, row.AppliedRevision, row.ApplyError), Host: row, NowConn: nowConn, UploadRate: upload, DownloadRate: download}
+		result[i] = &hostRateRow{ApplyState: resourceApplyState(row.Node, row.Revision, row.AppliedRevision, row.ApplyError), Host: row.Clone(), NowConn: nowConn, UploadRate: upload, DownloadRate: download}
 	}
 	return result
 }

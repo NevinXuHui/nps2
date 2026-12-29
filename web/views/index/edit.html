@@ -1,7 +1,7 @@
 <div class="row tile">
     <div class="col-md-12 col-md-auto">
         <div class="ibox float-e-margins">
-            <h3 class="ibox-title" langtag="page-edit"></h3>
+            <h3 class="ibox-title"><span langtag="page-edit"></span> <span id="form-kind"></span></h3>
             <div class="ibox-content">
                 <form class="form-horizontal resource-form">
  {{if .cluster_enabled}}
@@ -32,8 +32,6 @@
                                         <span id="casesocks5" langtag="info-casesocks5"></span>
                                         <span id="casemixProxy" langtag="info-casemixproxy"></span>
                                         <span id="casesecret" langtag="info-casesecret"></span>
-                                        <span id="casep2p" langtag="info-casep2p"></span>
-                                        <span id="casefile" langtag="info-casefile"></span>
                                     </span>
                                     <select class="form-control selectpicker" id="type" name="type">
                                         <option value="tcp" langtag="scheme-tcp"></option>
@@ -42,15 +40,14 @@
                                         {{/*<option value="httpProxy" langtag="scheme-httpProxy"></option>*/}}
                                         {{/*<option value="socks5" langtag="scheme-socks5"></option>*/}}
                                         <option value="secret" langtag="scheme-secret"></option>
-                                        <option value="p2p" langtag="scheme-p2p"></option>
-                                        {{/*<option value="file" langtag="scheme-file"></option>*/}}
+
                                     </select>
                                 </div>
                             </div>
                             <div class="form-group" id="client_id">
                                 <label class="control-label font-bold" langtag="word-clientid"></label>
                                 <div class="col-sm-12">
-                                    <select class="form-control" name="client_id" data-live-search="true"></select>
+                                    <select class="form-control" name="client_id" data-live-search="true" required></select>
                                 </div>
                             </div>
                             <div class="form-group">
@@ -91,7 +88,7 @@
                             <div class="form-group" id="target">
                                 <label class="control-label font-bold" langtag="word-target"></label>
                                 <div class="col-sm-12">
-                                    <textarea class="form-control" langtag="info-suchasiplist" name="target" placeholder="" rows="4">{{.t.Target.TargetStr}}</textarea>
+                                    <textarea class="form-control" langtag="info-suchasiplist" name="target" placeholder="" rows="4" required>{{.t.Target.TargetStr}}</textarea>
                                     <span class="help-block m-b-none" langtag="info-targettunnel"></span>
                                 </div>
                             </div>
@@ -113,22 +110,107 @@
                                     <span class="help-block m-b-none" langtag="word-enablesocks5proxy"></span>
                                 </div>
                             </div>
-                            <div class="form-group" id="local_path">
-                                <label class="control-label font-bold" langtag="word-localpath"></label>
+                        </div>
+                    </section>
+                    <details class="resource-section resource-advanced" data-section="compress">
+                        <summary><span langtag="section-transport"></span></summary>
+                        <div class="resource-section-body">
+                            <div class="form-group" id="compress_alg">
+                                <label class="control-label font-bold" langtag="word-compressalg"></label>
                                 <div class="col-sm-12">
-                                    <input class="form-control" langtag="info-suchaslocalpath" name="local_path" placeholder="" type="text" value="{{.t.LocalPath}}">
-                                </div>
-                            </div>
-                            <div class="form-group" id="strip_pre">
-                                <label class="control-label font-bold" langtag="word-stripprefix"></label>
-                                <div class="col-sm-12">
-                                    <input class="form-control" langtag="info-suchasstripprefix" name="strip_pre" placeholder="" type="text" value="{{.t.StripPre}}">
+                                    <select class="form-control" name="compress">
+                                        <option {{if eq "" .t.Compress}}selected {{end}}value="" langtag="word-compressinherit"></option>
+                                        <option {{if eq "snappy" .t.Compress}}selected {{end}}value="snappy">snappy</option>
+                                        <option {{if eq "zstd" .t.Compress}}selected {{end}}value="zstd">zstd</option>
+                                        <option {{if eq "off" .t.Compress}}selected {{end}}value="off" langtag="word-compressoff"></option>
+                                    </select>
+                                    <span class="help-block m-b-none" langtag="info-compressalg"></span>
                                 </div>
                             </div>
                         </div>
-                    </section>
-                    <details class="resource-section resource-advanced">
-                        <summary><span langtag="section-access"></span></summary>
+                    </details>
+                    <details class="resource-section resource-advanced" data-section="proxy">
+                        <summary><span langtag="section-backend"></span></summary>
+                        <div class="resource-section-body">
+                            {{if and .allow_local_proxy (or .isAdmin .allow_user_local)}}
+                            <div class="form-group" id="local_proxy">
+                                <label class="control-label font-bold" langtag="word-proxytolocal"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="local_proxy">
+                                        <option  {{if eq false .t.Target.LocalProxy}}selected{{end}} value="0" langtag="word-no"></option>
+                                        <option  {{if eq true .t.Target.LocalProxy}}selected{{end}} value="1" langtag="word-yes"></option>
+                                    </select>
+                                    <span class="help-block m-b-none p2p-rate-hint" langtag="info-localproxysecret" style="display:none"></span>
+                                </div>
+                            </div>
+                            {{end}}
+                            <div class="form-group" id="no_relay">
+                                <label class="control-label font-bold" langtag="word-allowrelay"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="no_relay">
+                                        <option {{if not .t.NoRelay}}selected{{end}} langtag="word-yes" value="0"></option>
+                                        <option {{if .t.NoRelay}}selected{{end}} langtag="word-no" value="1"></option>
+                                    </select>
+                                    <span class="help-block m-b-none" langtag="info-allowrelay"></span>
+                                </div>
+                            </div>
+                            <div class="form-group" id="proxy_protocol">
+                                <label class="control-label font-bold" langtag="word-proxyprotocol"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="proxy_protocol">
+                                        <option value="0" {{if eq .t.Target.ProxyProtocol 0}}selected{{end}} langtag="word-disable"></option>
+                                        <option value="1" {{if eq .t.Target.ProxyProtocol 1}}selected{{end}} langtag="word-proxyprotocolv1"></option>
+                                        <option value="2" {{if eq .t.Target.ProxyProtocol 2}}selected{{end}} langtag="word-proxyprotocolv2"></option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group" id="proxy_protocol_each">
+                                <label class="control-label font-bold" langtag="word-proxyprotocoleach"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="proxy_protocol_each">
+                                        <option value="0" {{if not .t.Target.ProxyProtocolEach}}selected{{end}} langtag="word-firstpacket"></option>
+                                        <option value="1" {{if .t.Target.ProxyProtocolEach}}selected{{end}} langtag="word-everypacket"></option>
+                                    </select>
+                                    <span class="help-block m-b-none" langtag="info-proxyprotocoleach"></span>
+                                </div>
+                            </div>
+                            <div class="form-group" id="health_check">
+                                <label class="control-label font-bold" langtag="word-healthcheck"></label>
+                                <div class="col-sm-12">
+                                    <label><input name="health_check" type="checkbox" value="1" {{if .t.HealthCheck.Enabled}}checked{{end}} onchange="toggleHealthCheck(this)"> <span langtag="word-healthcheckenable"></span></label>
+                                    <span class="help-block m-b-none" langtag="info-healthcheck"></span>
+                                </div>
+                                <div class="health-check-fields">
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthchecktype"></label>
+                                        <select class="form-control" name="health_check_type" onchange="toggleHealthCheck(this)">
+                                            <option value="tcp" {{if eq .t.HealthCheck.Type "tcp"}}selected{{end}}>TCP</option>
+                                            <option value="http" {{if eq .t.HealthCheck.Type "http"}}selected{{end}}>HTTP</option>
+                                            <option value="https" {{if eq .t.HealthCheck.Type "https"}}selected{{end}}>HTTPS</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-sm-12 health-check-path">
+                                        <label class="control-label" langtag="word-healthcheckpath"></label>
+                                        <input class="form-control" name="health_check_path" type="text" value="{{if .t.HealthCheck.Path}}{{.t.HealthCheck.Path}}{{else}}/{{end}}">
+                                    </div>
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthcheckinterval"></label>
+                                        <input class="form-control" name="health_check_interval" type="number" inputmode="numeric" min="1" step="1" value="{{.t.HealthCheck.Interval}}">
+                                    </div>
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthchecktimeout"></label>
+                                        <input class="form-control" name="health_check_timeout" type="number" inputmode="numeric" min="1" step="1" value="{{.t.HealthCheck.Timeout}}">
+                                    </div>
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthcheckmaxfail"></label>
+                                        <input class="form-control" name="health_check_max_fail" type="number" inputmode="numeric" min="1" step="1" value="{{.t.HealthCheck.MaxFail}}">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+                    <details class="resource-section resource-advanced" data-section="auth">
+                        <summary><span langtag="section-auth"></span></summary>
                         <div class="resource-section-body">
                             <div class="form-group" id="auth">
                                 <label class="control-label font-bold" langtag="word-auth"></label>
@@ -137,6 +219,11 @@
                                     <span class="help-block m-b-none" langtag="info-targetauth"></span>
                                 </div>
                             </div>
+                        </div>
+                    </details>
+                    <details class="resource-section resource-advanced" data-section="acl">
+                        <summary><span langtag="section-acl"></span></summary>
+                        <div class="resource-section-body">
                             <div class="form-group" id="iplistpriority">
                                 <label class="control-label font-bold" langtag="word-iplistpriority"></label>
                                 <div class="col-sm-12">
@@ -179,7 +266,8 @@
                                         <option value="1" {{if eq .t.DestAclMode 1}}selected{{end}} langtag="word-whitelist"></option>
                                         <option value="2" {{if eq .t.DestAclMode 2}}selected{{end}} langtag="word-blacklist"></option>
                                     </select>
-                                    <span class="help-block m-b-none" langtag="info-destacl"></span>
+                                    <span class="help-block m-b-none destacl-hint" langtag="info-destacl"></span>
+                                    <span class="help-block m-b-none secret-destacl-hint" langtag="info-destaclsecret" style="display:none"></span>
                                 </div>
                             </div>
                             <div class="form-group" id="dest_acl_rules">
@@ -191,7 +279,7 @@
                             </div>
                         </div>
                     </details>
-                    <details class="resource-section resource-advanced">
+                    <details class="resource-section resource-advanced" data-section="limits">
                         <summary><span langtag="section-limits"></span></summary>
                         <div class="resource-section-body">
                             <div class="form-group" id="flow_reset">
@@ -234,6 +322,7 @@
                                 <div class="col-sm-12">
                                     <input class="form-control" langtag="info-unrestricted" name="flow_limit" placeholder="" type="text" value="{{.t.Flow.FlowLimit}}">
                                     <span class="help-block m-b-none" langtag="word-unit"></span>: M
+                                    <span class="help-block m-b-none p2p-rate-hint" langtag="info-p2pflowlimit" style="display:none"></span>
                                 </div>
                             </div>
                             {{end}}
@@ -241,37 +330,11 @@
                             <div class="form-group" id="time_limit">
                                 <label class="control-label font-bold" langtag="word-timelimit"></label>
                                 <div class="col-sm-12">
-                                    <input class="form-control" id="time_limit_input" langtag="info-unrestricted" name="time_limit" placeholder="" type="text" value="{{.t.Flow.TimeLimit}}">
+                                    <input class="form-control" id="time_limit_input" langtag="info-unrestricted" name="time_limit" placeholder="" type="datetime-local" data-default="" value="{{if not .t.Flow.TimeLimit.IsZero}}{{.t.Flow.TimeLimit.Local.Format "2006-01-02T15:04"}}{{end}}">
                                     <span class="help-block m-b-none" langtag="info-timelimit"></span>
                                 </div>
                             </div>
                             {{end}}
-                        </div>
-                    </details>
-                    <details class="resource-section resource-advanced">
-                        <summary><span langtag="section-transport"></span></summary>
-                        <div class="resource-section-body">
-                            {{if and .allow_local_proxy (or .isAdmin .allow_user_local)}}
-                            <div class="form-group" id="local_proxy">
-                                <label class="control-label font-bold" langtag="word-proxytolocal"></label>
-                                <div class="col-sm-12">
-                                    <select class="form-control selectpicker" name="local_proxy">
-                                        <option  {{if eq false .t.Target.LocalProxy}}selected{{end}} value="0" langtag="word-no"></option>
-                                        <option  {{if eq true .t.Target.LocalProxy}}selected{{end}} value="1" langtag="word-yes"></option>
-                                    </select>
-                                </div>
-                            </div>
-                            {{end}}
-                            <div class="form-group" id="proxy_protocol">
-                                <label class="control-label font-bold" langtag="word-proxyprotocol"></label>
-                                <div class="col-sm-12">
-                                    <select class="form-control selectpicker" name="proxy_protocol">
-                                        <option value="0" {{if eq .t.Target.ProxyProtocol 0}}selected{{end}} langtag="word-disable"></option>
-                                        <option value="1" {{if eq .t.Target.ProxyProtocol 1}}selected{{end}} langtag="word-proxyprotocolv1"></option>
-                                        <option value="2" {{if eq .t.Target.ProxyProtocol 2}}selected{{end}} langtag="word-proxyprotocolv2"></option>
-                                    </select>
-                                </div>
-                            </div>
                         </div>
                     </details>
                     <div class="hr-line-dashed"></div>
@@ -283,8 +346,8 @@
                             <button class="btn btn-success" onclick="submitform('edit', '{{.web_base_url}}/index/edit', serializeAccessListForm($(this).closest('form')))" type="button">
                                 <i class="fa fa-fw fa-lg fa-check-circle"></i> <span langtag="word-save"></span>
                             </button>
-                            <button class="btn btn-warning" onclick="if ($('input[name=\'port\']').val() == '{{.t.Port}}') $('input[name=\'port\']').val(0); submitform('add', '{{.web_base_url}}/index/add', serializeAccessListForm($(this).closest('form')))" type="button">
-                                <i class="fa fa-fw fa-lg fa-check-circle"></i> <span langtag="word-add"></span>
+                            <button class="btn btn-warning" onclick="submitform('add', '{{.web_base_url}}/index/add', saveAsNewData())" type="button">
+                                <i class="fa fa-fw fa-lg fa-copy"></i> <span langtag="word-saveasnew"></span>
                             </button>
                         </div>
                     </div>
@@ -295,32 +358,47 @@
 </div>
 
 <script>
+    function toggleHealthCheck(el) {
+        var group = $(el).closest("#health_check");
+        group.find(".health-check-fields").toggle(group.find("input[name='health_check']").prop("checked"));
+        group.find(".health-check-path").toggle(group.find("select[name='health_check_type']").val() !== "tcp");
+    }
+    $(function () { toggleHealthCheck($("#health_check input[name='health_check']")[0]); });
+</script>
+<script>
     var arr = []
-    arr["all"] = ["auth", "server_ip", "port", "target", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "mix_proxy", "local_path", "strip_pre", "proxy_protocol", "local_proxy", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
-    arr["tcp"] = ["client_id", "port", "target", "proxy_protocol", "local_proxy", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
-    arr["udp"] = ["client_id", "port", "target", "proxy_protocol", "local_proxy", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
-    arr["mixProxy"] = ["auth", "client_id", "port", "server_ip", "mix_proxy", "dest_acl_mode", "dest_acl_rules", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["all"] = ["health_check", "auth", "server_ip", "port", "target", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "mix_proxy", "proxy_protocol", "proxy_protocol_each", "local_proxy", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["tcp"] = ["compress_alg", "health_check", "client_id", "port", "target", "proxy_protocol", "local_proxy", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["udp"] = ["compress_alg", "client_id", "port", "target", "proxy_protocol", "proxy_protocol_each", "local_proxy", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["mixProxy"] = ["compress_alg", "auth", "client_id", "port", "server_ip", "mix_proxy", "dest_acl_mode", "dest_acl_rules", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
     //arr["socks5"] = ["auth", "client_id", "port", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit"]
     //arr["httpProxy"] = ["auth", "client_id", "port", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit"]
-    arr["secret"] = ["client_id", "target_type", "target", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "local_proxy"]
-    arr["p2p"] = ["client_id", "target_type", "target", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "local_proxy"]
-    arr["file"] = ["client_id", "port", "local_path", "strip_pre", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["secret"] = ["compress_alg", "client_id", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "local_proxy", "no_relay", "dest_acl_mode", "dest_acl_rules"]
 
     function resetForm() {
         $(".form-group[id]").css("display", "none");
         $("#usecase span").css("display", "none");
         o = $("#type").val();
         $('#case' + o).css("display", "inline")
-        $('.p2p-rate-hint').toggle(o === 'p2p');
+        $('.p2p-rate-hint').toggle(o === 'secret');
+        $('.secret-destacl-hint').toggle(o === 'secret');
+        $('.destacl-hint').toggle(o !== 'secret');
         for (var i = 0; i < arr[o].length; i++) {
             $("#" + arr[o][i]).css("display", "block")
         }
+        toggleProxyProtocolEach()
         toggleDestAclRules()
         refreshResourceSections($("form.resource-form"));
     }
 
+    function toggleProxyProtocolEach() {
+        var o = $("#type").val()
+        var on = (o === "udp" || o === "all") && $("select[name='proxy_protocol']").val() !== "0"
+        $("#proxy_protocol_each").css("display", on ? "block" : "none")
+    }
+
     function toggleDestAclRules() {
-        if ($("#type").val() != "mixProxy") {
+        if ($("#type").val() != "mixProxy" && $("#type").val() != "secret") {
             $("#dest_acl_rules").css("display", "none")
             return
         }
@@ -332,8 +410,15 @@
     $(function () {
         $("#type").val('{{.t.Mode}}');
         resetForm()
+        applyResourceSectionDefaults($("form.resource-form"), $("#type").val(), true)
+        formKind()
         $("#type").on("change", function () {
+            formKind()
             resetForm()
+            applyResourceSectionDefaults($("form.resource-form"), $("#type").val(), true)
+        })
+        $("select[name='proxy_protocol']").on("change", function () {
+            toggleProxyProtocolEach()
         })
         $("select[name='dest_acl_mode']").on("change", function () {
             toggleDestAclRules()
@@ -405,5 +490,17 @@
             noneResultsText: languages['content']['bootstrap-select']['noneResultsText'][current]
         };
         getClientList();
+    }
+    // saveAsNewData is the form for a copy: an unchanged port would clash with
+    // this tunnel, so the copy asks for a free one (0) without touching the field.
+    function saveAsNewData() {
+        return serializeAccessListForm($('form')).map(function (f) {
+            return f.name === 'port' && $.trim(f.value) === '{{.t.Port}}' ? {name: 'port', value: '0'} : f;
+        });
+    }
+    // formKind names the tunnel kind in the page title.
+    function formKind() {
+        $("#form-kind").attr("langtag", "scheme-" + $("#type").val());
+        $("body").setLang(".ibox-title");
     }
 </script>

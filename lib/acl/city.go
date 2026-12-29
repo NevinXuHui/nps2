@@ -68,7 +68,7 @@ func CityRuleLabel(rule string) (string, bool) {
 }
 
 func SearchCities(query string, limit int) ([]CityOption, error) {
-	path, _ := GeoFiles()
+	path, _, _ := GeoFiles()
 	cities, ok := cityDB.Catalog(path)
 	if !ok {
 		return nil, errors.New("city database unavailable")
@@ -135,7 +135,7 @@ func splitCities(scope Scope, lines []string, validate bool) ([]string, map[city
 		case validate:
 			if available == nil {
 				available = make(map[cityKey]bool)
-				path, _ := GeoFiles()
+				path, _, _ := GeoFiles()
 				locations, usable := cityDB.Catalog(path)
 				dbOK = usable
 				for _, loc := range locations {
@@ -165,7 +165,7 @@ type cityLookup struct {
 
 func (c *cityLookup) lookup() (cityKey, bool) {
 	if !c.searched {
-		path, _ := GeoFiles()
+		path, _, _ := GeoFiles()
 		loc, ok := cityDB.Lookup(path, c.ip)
 		c.key, c.available, c.searched = locationKey(loc), ok, true
 	}

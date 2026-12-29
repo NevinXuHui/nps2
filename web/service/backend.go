@@ -1,142 +1,152 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
 	"github.com/djylb/nps/bridge"
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/server"
-	"github.com/djylb/nps/server/tool"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/servercfg"
+	"github.com/djylb/nps/lib/textutil"
+	"github.com/djylb/nps/server/ports"
 )
 
 type Repository interface {
-	RangeClients(func(*file.Client) bool)
-	RangeTunnels(func(*file.Tunnel) bool)
-	RangeHosts(func(*file.Host) bool)
-	ListVisibleClients(ListClientsInput) ([]*file.Client, int)
+	RangeClients(func(*model.Client) bool)
+	RangeTunnels(func(*model.Tunnel) bool)
+	RangeHosts(func(*model.Host) bool)
+	ListVisibleClients(ListClientsInput) ([]*model.Client, int)
 	NextClientID() int
 	NextTunnelID() int
 	NextHostID() int
-	CreateClient(*file.Client) error
-	GetClient(int) (*file.Client, error)
-	SaveClient(*file.Client) error
+	CreateClient(*model.Client) error
+	GetClient(int) (*model.Client, error)
+	SaveClient(*model.Client) error
 	PersistClients() error
 	PersistGlobal() error
 	DeleteClient(int) error
 	VerifyUserName(string, int) bool
 	VerifyVKey(string, int) bool
 	ReplaceClientVKeyIndex(oldKey, newKey string, clientID int)
-	CreateTunnel(*file.Tunnel) error
-	GetTunnel(int) (*file.Tunnel, error)
-	SaveTunnel(*file.Tunnel) error
+	CreateTunnel(*model.Tunnel) error
+	GetTunnel(int) (*model.Tunnel, error)
+	SaveTunnel(*model.Tunnel) error
 	DeleteTunnelRecord(int) error
-	CreateHost(*file.Host) error
-	GetHost(int) (*file.Host, error)
-	SaveHost(*file.Host, string) error
-	SetHostClosed(int, bool) error
+	CreateHost(*model.Host) error
+	GetHost(int) (*model.Host, error)
+	SaveHost(*model.Host, string) error
+	FindReusableCert(host string, excludeID, clientID int) (*model.Host, error)
 	PersistHosts() error
 	DeleteHostRecord(int) error
-	HostExists(*file.Host) bool
-	GetGlobal() *file.Glob
-	SaveGlobal(*file.Glob) error
+	HostExists(*model.Host) bool
+	GetGlobal() *model.Glob
+	SaveGlobal(*model.Glob) error
+	// ClientEntryCount is the number of tunnels and hosts of client.
+	ClientEntryCount(*model.Client) int
+	// GlobalDenied reports whether the global access lists deny addr, and
+	// logs a denial; what names the listener in the log.
+	GlobalDenied(addr, what string) bool
 	ClientOwnsTunnel(int, int) bool
 	ClientOwnsHost(int, int) bool
 }
 
 type Runtime interface {
-	DashboardData(bool) map[string]interface{}
-	ListClients(offset, limit int, search, sort, order string, clientID int) ([]*file.Client, int)
+	DashboardData(bool) map[string]any
+	ListClients(offset, limit int, search, sort, order string, clientID int) ([]*model.Client, int)
 	PingClient(int, string) int
 	DisconnectClient(int)
+	ClientConnected(int) bool
+	// RefreshClientState sets what the bridge knows of the client now:
+	// connected, version, carrier, addresses, link, updatable.
+	RefreshClientState(*model.Client)
+	// ClientLink describes how a client's core sessions are carried now;
+	// nil without one.
+	ClientLink(int) *model.ClientLink
 	RequestClientUpdate(int) (int, error)
+	VirtualServices() []bridge.VirtualService
 	DeleteClientResources(int)
-	GenerateTunnelPort(*file.Tunnel) int
-	TunnelPortAvailable(*file.Tunnel) bool
-	ListTunnels(offset, limit int, tunnelType string, clientID int, search, sort, order string) ([]*file.Tunnel, int)
-	AddTunnel(*file.Tunnel) error
+	GenerateTunnelPort(*model.Tunnel) int
+	TunnelPortAvailable(*model.Tunnel) bool
+	ListTunnels(offset, limit int, tunnelType string, clientID int, search, sort, order string) ([]*model.Tunnel, int)
+	AddTunnel(*model.Tunnel) error
 	StopTunnel(int) error
 	StartTunnel(int) error
 	DeleteTunnel(int) error
-	ListHosts(offset, limit, clientID int, search, sort, order string) ([]*file.Host, int)
+	ListHosts(offset, limit, clientID int, search, sort, order string) ([]*model.Host, int)
 	RemoveHostCache(int)
+	TunnelRunning(int) bool
+	// CanUpdateSelf reports whether the server may be updated from the web.
+	CanUpdateSelf() bool
+	// UpdateSelf updates the server to the latest release and restarts it.
+	UpdateSelf() (string, error)
+	// ReloadConfig reloads the config file and reports what took effect.
+	ReloadConfig() servercfg.Report
+	// ReloadShaping fetches or reads the shaping bundle now and returns the
+	// state of its source for the dashboard.
+	ReloadShaping(context.Context) (map[string]any, error)
+	// ShapingConfigured reports whether a shaping source is configured.
+	ShapingConfigured() bool
 }
 
 type Backend struct {
+	Store      *file.DbUtils
 	Repository Repository
 	Runtime    Runtime
 }
 
-func DefaultBackend() Backend {
-	return Backend{
-		Repository: defaultRepository{},
-		Runtime:    defaultRuntime{},
+// NewBackend is the backend of the store db and of runtime, the running
+// server; a nil runtime means none runs.
+func NewBackend(db *file.DbUtils, runtime Runtime) Backend {
+	if runtime == nil {
+		runtime = offlineRuntime{db: db}
+	} else {
+		runtime = bridgeErrors{runtime}
+	}
+	return Backend{Store: db,
+		Repository: storeRepository{db: db},
+		Runtime:    runtime,
 	}
 }
 
-func (b Backend) repo() Repository {
-	if b.Repository != nil {
-		return b.Repository
-	}
-	return DefaultBackend().Repository
-}
+// storeRepository is the Repository of a store.
+type storeRepository struct{ db *file.DbUtils }
 
-func (b Backend) runtime() Runtime {
-	if b.Runtime != nil {
-		return b.Runtime
-	}
-	return DefaultBackend().Runtime
-}
-
-type defaultRepository struct{}
-
-type defaultRuntime struct{}
-
-func (defaultRepository) RangeClients(fn func(*file.Client) bool) {
-	file.GetDb().JsonDb.Clients.Range(func(_, value interface{}) bool {
-		return fn(value.(*file.Client))
+func (r storeRepository) RangeClients(fn func(*model.Client) bool) {
+	r.db.JsonDb.Clients.Range(func(_, value any) bool {
+		return fn(value.(*model.Client))
 	})
 }
 
-func (defaultRepository) RangeTunnels(fn func(*file.Tunnel) bool) {
-	file.GetDb().JsonDb.Tasks.Range(func(_, value interface{}) bool {
-		return fn(value.(*file.Tunnel))
-	})
+func (r storeRepository) RangeTunnels(fn func(*model.Tunnel) bool) {
+	r.db.RangeTunnels(fn)
 }
 
-func (defaultRepository) RangeHosts(fn func(*file.Host) bool) {
-	file.GetDb().JsonDb.Hosts.Range(func(_, value interface{}) bool {
-		return fn(value.(*file.Host))
-	})
+func (r storeRepository) RangeHosts(fn func(*model.Host) bool) {
+	r.db.RangeHosts(fn)
 }
 
-func (defaultRepository) ListVisibleClients(input ListClientsInput) ([]*file.Client, int) {
-	if input.Visibility.IsAdmin {
-		clientID := visibleClientID(input.Visibility)
-		return server.GetClientList(input.Offset, input.Limit, input.Search, input.Sort, input.Order, clientID)
-	}
-
+func (r storeRepository) ListVisibleClients(input ListClientsInput) ([]*model.Client, int) {
 	visible := visibleClientSet(input.Visibility)
+	if input.Visibility.IsAdmin || len(visible) == 1 {
+		return r.db.GetClientList(input.Offset, input.Limit, input.Search, input.Sort, input.Order, visibleClientID(input.Visibility))
+	}
 	if len(visible) == 0 {
 		return nil, 0
 	}
-	if len(visible) == 1 {
-		return server.GetClientList(input.Offset, input.Limit, input.Search, input.Sort, input.Order, visibleClientID(input.Visibility))
-	}
 
-	list := make([]*file.Client, 0)
+	list := make([]*model.Client, 0)
 	var count int
 	originLimit := input.Limit
-	searchID := common.GetIntNoErrByStr(input.Search)
-	keys := file.GetMapKeys(&file.GetDb().JsonDb.Clients, true, input.Sort, input.Order)
+	searchID := textutil.GetIntNoErrByStr(input.Search)
+	keys := file.GetMapKeys(&r.db.JsonDb.Clients, true, input.Sort, input.Order)
 	for _, key := range keys {
-		value, ok := file.GetDb().JsonDb.Clients.Load(key)
+		value, ok := r.db.JsonDb.Clients.Load(key)
 		if !ok {
 			continue
 		}
-		client := value.(*file.Client)
+		client := value.(*model.Client)
 		if client.NoDisplay {
 			continue
 		}
@@ -145,8 +155,8 @@ func (defaultRepository) ListVisibleClients(input ListClientsInput) ([]*file.Cli
 		}
 		if input.Search != "" &&
 			client.Id != searchID &&
-			!common.ContainsFold(client.VerifyKey, input.Search) &&
-			!common.ContainsFold(client.Remark, input.Search) {
+			!textutil.ContainsFold(client.VerifyKey, input.Search) &&
+			!textutil.ContainsFold(client.Remark, input.Search) {
 			continue
 		}
 		count++
@@ -161,166 +171,225 @@ func (defaultRepository) ListVisibleClients(input ListClientsInput) ([]*file.Cli
 	return list, count
 }
 
-func (defaultRepository) NextClientID() int {
-	return int(file.GetDb().JsonDb.GetClientId())
+func (r storeRepository) NextClientID() int {
+	return int(r.db.JsonDb.GetClientId())
 }
 
-func (defaultRepository) NextTunnelID() int {
-	return int(file.GetDb().JsonDb.GetTaskId())
+func (r storeRepository) NextTunnelID() int {
+	return r.db.NextTunnelID()
 }
 
-func (defaultRepository) NextHostID() int {
-	return int(file.GetDb().JsonDb.GetHostId())
+func (r storeRepository) NextHostID() int {
+	return r.db.NextHostID()
 }
 
-func (defaultRepository) CreateClient(client *file.Client) error {
-	return file.GetDb().NewClient(client)
+func (r storeRepository) CreateClient(client *model.Client) error {
+	return r.db.NewClient(client)
 }
 
-func (defaultRepository) GetClient(id int) (*file.Client, error) {
-	value, err := file.GetDb().GetClient(id)
-	if err != nil {
-		return nil, err
+func (r storeRepository) GetClient(id int) (*model.Client, error) {
+	v, err := r.db.GetClient(id)
+	if err != nil || !r.db.JsonDb.ClusterEnabled() || v.NoStore {
+		return v, err
 	}
-	return ClusterObjectSnapshot(value)
+	return ClusterObjectSnapshot(v)
 }
 
-func (defaultRepository) SaveClient(client *file.Client) error {
-	if file.ClusterEnabled() {
-		return file.GetDb().JsonDb.ClusterSave("clients", client)
+func (r storeRepository) SaveClient(c *model.Client) error {
+	if r.db.JsonDb.ClusterEnabled() {
+		return r.db.JsonDb.ClusterSave("clients", c)
 	}
-	return file.GetDb().JsonDb.StoreClientsToJsonFile()
+	err := r.db.JsonDb.StoreClientsToJsonFile()
+	r.db.ClientChanged(c)
+	return err
 }
 
-func (defaultRepository) PersistClients() error {
-	return file.GetDb().JsonDb.StoreClientsToJsonFile()
+func (r storeRepository) PersistClients() error {
+	return r.db.JsonDb.StoreClientsToJsonFile()
 }
 
-func (defaultRepository) PersistGlobal() error {
-	return file.GetDb().JsonDb.StoreGlobalToJsonFile()
+func (r storeRepository) PersistGlobal() error {
+	return r.db.JsonDb.StoreGlobalToJsonFile()
 }
 
-func (defaultRepository) DeleteClient(id int) error {
-	return file.GetDb().DelClient(id)
+func (r storeRepository) DeleteClient(id int) error {
+	return r.db.DelClient(id)
 }
 
-func (defaultRepository) VerifyUserName(username string, exceptID int) bool {
-	return file.GetDb().VerifyUserName(username, exceptID)
+func (r storeRepository) VerifyUserName(username string, exceptID int) bool {
+	return r.db.VerifyUserName(username, exceptID)
 }
 
-func (defaultRepository) VerifyVKey(vkey string, exceptID int) bool {
-	return file.GetDb().VerifyVkey(vkey, exceptID)
+func (r storeRepository) VerifyVKey(vkey string, exceptID int) bool {
+	return r.db.VerifyVkey(vkey, exceptID)
 }
 
-func (defaultRepository) ReplaceClientVKeyIndex(oldKey, newKey string, clientID int) {
-	if clientID <= 0 {
-		return
+func (r storeRepository) ReplaceClientVKeyIndex(oldKey, newKey string, clientID int) {
+	r.db.ReplaceClientVKey(oldKey, newKey, clientID)
+}
+
+func (r storeRepository) CreateTunnel(tunnel *model.Tunnel) error {
+	return r.db.NewTask(tunnel)
+}
+
+func (r storeRepository) GetTunnel(id int) (*model.Tunnel, error) {
+	v, err := r.db.GetTask(id)
+	if err != nil || !r.db.JsonDb.ClusterEnabled() || v.NoStore {
+		return v, err
 	}
-	file.Blake2bVkeyIndex.Remove(crypt.Blake2b(oldKey))
-	file.Blake2bVkeyIndex.Add(crypt.Blake2b(newKey), clientID)
+	return ClusterObjectSnapshot(v)
 }
 
-func (defaultRepository) CreateTunnel(tunnel *file.Tunnel) error {
-	return file.GetDb().NewTask(tunnel)
+func (r storeRepository) SaveTunnel(tunnel *model.Tunnel) error {
+	return r.db.UpdateTask(tunnel)
 }
 
-func (defaultRepository) GetTunnel(id int) (*file.Tunnel, error) {
-	value, err := file.GetDb().GetTask(id)
-	if err != nil {
-		return nil, err
+func (r storeRepository) DeleteTunnelRecord(id int) error {
+	return r.db.DelTask(id)
+}
+
+func (r storeRepository) CreateHost(host *model.Host) error {
+	return r.db.NewHost(host)
+}
+
+func (r storeRepository) GetHost(id int) (*model.Host, error) {
+	v, err := r.db.GetHostById(id)
+	if err != nil || !r.db.JsonDb.ClusterEnabled() || v.NoStore {
+		return v, err
 	}
-	return ClusterObjectSnapshot(value)
+	return ClusterObjectSnapshot(v)
 }
 
-func (defaultRepository) SaveTunnel(tunnel *file.Tunnel) error {
-	return file.GetDb().UpdateTask(tunnel)
+func (r storeRepository) SaveHost(host *model.Host, oldHost string) error {
+	return r.db.SaveHost(host, oldHost)
 }
 
-func (defaultRepository) DeleteTunnelRecord(id int) error {
-	return file.GetDb().DelTask(id)
+func (r storeRepository) FindReusableCert(host string, excludeID, clientID int) (*model.Host, error) {
+	return r.db.FindReusableCert(host, excludeID, clientID)
 }
 
-func (defaultRepository) CreateHost(host *file.Host) error {
-	return file.GetDb().NewHost(host)
+func (r storeRepository) PersistHosts() error {
+	return r.db.JsonDb.StoreHostToJsonFile()
 }
 
-func (defaultRepository) GetHost(id int) (*file.Host, error) {
-	value, err := file.GetDb().GetHostById(id)
-	if err != nil {
-		return nil, err
-	}
-	return ClusterObjectSnapshot(value)
+func (r storeRepository) DeleteHostRecord(id int) error {
+	return r.db.DelHost(id)
 }
 
-func (defaultRepository) SaveHost(host *file.Host, oldHost string) error {
-	if file.ClusterEnabled() {
-		return file.GetDb().JsonDb.ClusterSave("hosts", host)
-	}
-	if oldHost != "" && oldHost != host.Host {
-		file.HostIndex.Remove(oldHost, host.Id)
-		file.HostIndex.Add(host.Host, host.Id)
-	}
-	return file.GetDb().JsonDb.StoreHostToJsonFile()
+func (r storeRepository) HostExists(host *model.Host) bool {
+	return r.db.IsHostExist(host)
 }
 
-func (defaultRepository) PersistHosts() error {
-	return file.GetDb().JsonDb.StoreHostToJsonFile()
+func (r storeRepository) GetGlobal() *model.Glob {
+	return r.db.GetGlobal()
 }
 
-func (defaultRepository) DeleteHostRecord(id int) error {
-	return file.GetDb().DelHost(id)
+func (r storeRepository) SaveGlobal(glob *model.Glob) error {
+	return r.db.SaveGlobal(glob)
 }
 
-func (defaultRepository) HostExists(host *file.Host) bool {
-	return file.GetDb().IsHostExist(host)
+func (r storeRepository) ClientEntryCount(client *model.Client) int {
+	return r.db.ClientEntryCount(client)
 }
 
-func (defaultRepository) GetGlobal() *file.Glob {
-	return file.GetDb().GetGlobal()
+func (r storeRepository) GlobalDenied(addr, what string) bool {
+	return r.db.GlobalDeniedString(addr, what)
 }
 
-func (defaultRepository) SaveGlobal(glob *file.Glob) error {
-	return file.GetDb().SaveGlobal(glob)
-}
-
-func (defaultRepository) ClientOwnsTunnel(clientID, tunnelID int) bool {
+func (r storeRepository) ClientOwnsTunnel(clientID, tunnelID int) bool {
 	if clientID <= 0 || tunnelID <= 0 {
 		return false
 	}
-	if v, ok := file.GetDb().JsonDb.Tasks.Load(tunnelID); ok {
-		return v.(*file.Tunnel).ClientSnapshot().Id == clientID
+	if v, ok := r.db.JsonDb.Tasks.Load(tunnelID); ok {
+		return v.(*model.Tunnel).Client.Id == clientID
 	}
 	return false
 }
 
-func (defaultRepository) ClientOwnsHost(clientID, hostID int) bool {
+func (r storeRepository) ClientOwnsHost(clientID, hostID int) bool {
 	if clientID <= 0 || hostID <= 0 {
 		return false
 	}
-	if v, ok := file.GetDb().JsonDb.Hosts.Load(hostID); ok {
-		return v.(*file.Host).ClientSnapshot().Id == clientID
+	if v, ok := r.db.JsonDb.Hosts.Load(hostID); ok {
+		return v.(*model.Host).Client.Id == clientID
 	}
 	return false
 }
 
-func (defaultRuntime) DashboardData(force bool) map[string]interface{} {
-	return server.GetDashboardData(force)
+// offlineRuntime is the runtime while no server runs: no client is
+// connected, no task runs and none can be started.
+// Without a server there is no allow list: every port is allowed.
+type offlineRuntime struct{ db *file.DbUtils }
+
+func (offlineRuntime) DashboardData(bool) map[string]any { return map[string]any{} }
+
+func (r offlineRuntime) ListClients(offset, limit int, search, sort, order string, clientID int) ([]*model.Client, int) {
+	return r.db.GetClientList(offset, limit, search, sort, order, clientID)
 }
 
-func (defaultRuntime) ListClients(offset, limit int, search, sort, order string, clientID int) ([]*file.Client, int) {
-	return server.GetClientList(offset, limit, search, sort, order, clientID)
+func (offlineRuntime) PingClient(int, string) int { return -1 }
+
+func (offlineRuntime) DisconnectClient(int) {}
+
+func (offlineRuntime) ClientConnected(int) bool { return false }
+
+func (offlineRuntime) RefreshClientState(*model.Client) {}
+
+func (offlineRuntime) ClientLink(int) *model.ClientLink { return nil }
+
+func (offlineRuntime) RequestClientUpdate(int) (int, error)     { return 0, ErrClientOffline }
+func (offlineRuntime) VirtualServices() []bridge.VirtualService { return nil }
+
+func (offlineRuntime) DeleteClientResources(int) {}
+
+func (offlineRuntime) GenerateTunnelPort(tunnel *model.Tunnel) int {
+	return ports.Allowed{}.GenerateTunnelPort(tunnel)
 }
 
-func (defaultRuntime) PingClient(id int, remoteAddr string) int {
-	return server.PingClient(id, remoteAddr)
+func (offlineRuntime) TunnelPortAvailable(tunnel *model.Tunnel) bool {
+	return ports.Allowed{}.TestTunnelPort(tunnel)
 }
 
-func (defaultRuntime) DisconnectClient(id int) {
-	server.DelClientConnect(id)
+func (offlineRuntime) ListTunnels(int, int, string, int, string, string, string) ([]*model.Tunnel, int) {
+	return nil, 0
 }
 
-func (defaultRuntime) RequestClientUpdate(id int) (int, error) {
-	n, err := server.RequestClientUpdate(id)
+func (offlineRuntime) AddTunnel(*model.Tunnel) error { return ErrServerNotRunning }
+
+func (offlineRuntime) StopTunnel(int) error { return ErrServerNotRunning }
+
+func (offlineRuntime) StartTunnel(int) error { return ErrServerNotRunning }
+
+func (offlineRuntime) DeleteTunnel(int) error { return ErrServerNotRunning }
+
+func (r offlineRuntime) ListHosts(offset, limit, clientID int, search, _, _ string) ([]*model.Host, int) {
+	return r.db.GetHost(offset, limit, clientID, search)
+}
+
+func (offlineRuntime) RemoveHostCache(int) {}
+
+func (offlineRuntime) TunnelRunning(int) bool { return false }
+
+func (offlineRuntime) CanUpdateSelf() bool { return false }
+
+func (offlineRuntime) ShapingConfigured() bool { return false }
+
+func (offlineRuntime) ReloadShaping(context.Context) (map[string]any, error) {
+	return nil, ErrShapingUnavailable
+}
+
+func (offlineRuntime) UpdateSelf() (string, error) { return "", ErrServerUpdateUnavailable }
+
+func (offlineRuntime) ReloadConfig() servercfg.Report {
+	return servercfg.Report{Path: servercfg.Path(), Error: ErrConfigReloadUnavailable.Error()}
+}
+
+// bridgeErrors turns the errors of the bridge that the web manager tells
+// apart into its own.
+type bridgeErrors struct{ Runtime }
+
+func (r bridgeErrors) RequestClientUpdate(id int) (int, error) {
+	n, err := r.Runtime.RequestClientUpdate(id)
 	switch {
 	case errors.Is(err, bridge.ErrClientOffline):
 		err = ErrClientOffline
@@ -330,49 +399,9 @@ func (defaultRuntime) RequestClientUpdate(id int) (int, error) {
 	return n, err
 }
 
-func (defaultRuntime) DeleteClientResources(id int) {
-	server.DelTunnelAndHostByClientId(id, false)
-}
-
-func (defaultRuntime) GenerateTunnelPort(tunnel *file.Tunnel) int {
-	return tool.GenerateTunnelPort(tunnel)
-}
-
-func (defaultRuntime) TunnelPortAvailable(tunnel *file.Tunnel) bool {
-	return tool.TestTunnelPort(tunnel)
-}
-
-func (defaultRuntime) ListTunnels(offset, limit int, tunnelType string, clientID int, search, sort, order string) ([]*file.Tunnel, int) {
-	return server.GetTunnel(offset, limit, tunnelType, clientID, search, sort, order)
-}
-
-func (defaultRuntime) AddTunnel(tunnel *file.Tunnel) error {
-	return server.AddTask(tunnel)
-}
-
-func (defaultRuntime) StopTunnel(id int) error {
-	return server.StopServer(id)
-}
-
-func (defaultRuntime) StartTunnel(id int) error {
-	return server.StartTask(id)
-}
-
-func (defaultRuntime) DeleteTunnel(id int) error {
-	return server.DelTask(id)
-}
-
-func (defaultRuntime) ListHosts(offset, limit, clientID int, search, sort, order string) ([]*file.Host, int) {
-	return server.GetHostList(offset, limit, clientID, search, sort, order)
-}
-
-func (defaultRuntime) RemoveHostCache(id int) {
-	server.HttpProxyCache.Remove(id)
-}
-
 // ClusterObjectSnapshot isolates drafts from live configuration, including nested pointer fields.
 func ClusterObjectSnapshot[T any](value *T) (*T, error) {
-	if value == nil || !file.ClusterEnabled() {
+	if value == nil {
 		return value, nil
 	}
 	// Runtime refresh and configuration merge use the resource lock when replacing metadata.
@@ -384,19 +413,11 @@ func ClusterObjectSnapshot[T any](value *T) (*T, error) {
 		defer locked.RUnlock()
 	}
 	var client *file.Client
-	var health *file.Health
 	switch object := any(value).(type) {
-	case *file.Tunnel:
+	case *model.Tunnel:
 		client = object.Client
-		health = &object.Health
-	case *file.Host:
+	case *model.Host:
 		client = object.Client
-		health = &object.Health
-	}
-	// Health events use their own lock and never hold the resource or client lock.
-	if health != nil {
-		health.RLock()
-		defer health.RUnlock()
 	}
 	if client != nil {
 		client.RLock()
@@ -413,37 +434,19 @@ func ClusterObjectSnapshot[T any](value *T) (*T, error) {
 	return draft, nil
 }
 
-// SetHostClosed changes local desired state at the NPC publication boundary.
-// Durable cluster writes stay outside the local registration lock.
-func (r defaultRepository) SetHostClosed(id int, closed bool) error {
-	var local bool
-	var err error
-	file.WithNPCRegistration(func() {
-		host, lookupErr := file.GetDb().GetHostById(id)
-		if lookupErr != nil {
-			err = ErrHostNotFound
-			return
-		}
-		local = !file.ClusterEnabled() || host.NoStore
-		if local {
-			host.Lock()
-			host.IsClose = closed
-			host.Unlock()
-		}
-	})
-	if err != nil {
-		return err
+func (b Backend) ClusterEnabled() bool { return b.Store != nil && b.Store.JsonDb.ClusterEnabled() }
+func (b Backend) ClusterNode() string {
+	if b.Store == nil {
+		return ""
 	}
-	if local {
-		if file.ClusterEnabled() {
-			return nil
-		}
-		return r.PersistHosts()
+	return b.Store.JsonDb.ClusterNode()
+}
+func (b Backend) ClusterOwns(node string) bool {
+	return !b.ClusterEnabled() || b.Store.JsonDb.ClusterOwns(node)
+}
+func (b Backend) ClusterBackendStore() file.ClusterBackend {
+	if b.Store == nil {
+		return nil
 	}
-	host, err := r.GetHost(id)
-	if err != nil {
-		return ErrHostNotFound
-	}
-	host.IsClose = closed
-	return r.SaveHost(host, "")
+	return b.Store.JsonDb.ClusterBackendStore()
 }

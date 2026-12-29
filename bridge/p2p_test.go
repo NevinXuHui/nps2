@@ -11,20 +11,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/djylb/nps/lib/model"
+
+	"github.com/djylb/holepunch"
+	"github.com/djylb/holepunch/coord"
+	"github.com/djylb/nps/bridge/legacy"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/p2pproto"
 	"github.com/djylb/nps/lib/version"
 )
 
-var initCert sync.Once
+// testCert is the certificate of the test bridges.
+var testCert = sync.OnceValue(func() tls.Certificate {
+	id, err := crypt.NewIdentity(tls.Certificate{})
+	if err != nil {
+		panic(err)
+	}
+	return id.Cert
+})
 
 // newTestP2PBridge returns a bridge with a P2P service on loopback.
-func newTestP2PBridge(t *testing.T) *Bridge {
+func newTestP2PBridge(t *testing.T, db *file.DbUtils) *Bridge {
 	t.Helper()
-	initCert.Do(func() { crypt.InitTls(tls.Certificate{}) })
-	b := NewTunnel(&sync.Map{}, 30)
+	b := NewTunnel(db, &sync.Map{}, Options{CoreEntry: stubEntry{}, DisconnectTime: 30, Cert: testCert()})
 	err := b.StartP2P(P2PConfig{IP: "127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
@@ -33,73 +43,111 @@ func newTestP2PBridge(t *testing.T) *Bridge {
 	return b
 }
 
-// useTestDb replaces the database with an empty one in a temporary
-// directory.
-func useTestDb(t *testing.T) {
+// useTestDb returns an empty store in a temporary directory.
+func useTestDb(t *testing.T) *file.DbUtils {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "conf"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := file.Db
-	file.Db = &file.DbUtils{JsonDb: file.NewJsonDb(root)}
-	t.Cleanup(func() { file.Db = old })
+	return file.New(root)
 }
 
 // visitorRequest sends req on a WorkP2P stream served by b and returns the
 // reply.
-func visitorRequest(t *testing.T, b *Bridge, vs string, req p2pproto.Request) (p2pproto.Reply, error) {
+func visitorRequest(t *testing.T, b *Bridge, vs string, req legacy.P2PRequest) (legacy.P2PReply, error) {
 	t.Helper()
 	client, server := net.Pipe()
 	defer func() { _ = client.Close() }()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.handleP2PVisitor(conn.NewConn(server), 1, version.GetLatestIndex(), vs, "node-1", "tcp")
+		b.handleP2PVisitor(conn.NewConn(server), 1, legacy.CapsOf(legacy.LatestIndex, vs), "node-1", "tcp")
 	}()
 	c := conn.NewConn(client)
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	var reply p2pproto.Reply
-	err := p2pproto.Write(c, req)
+	var reply legacy.P2PReply
+	err := legacy.WriteP2P(c, req)
 	if err == nil {
-		err = p2pproto.Read(c, &reply)
+		err = legacy.ReadP2P(c, &reply)
 	}
 	_ = client.Close()
 	<-done
 	return reply, err
 }
 
+// A disabled task grants nothing, and a P2P request needs a live grant.
 func TestP2PVisitorRefusedForDisabledTask(t *testing.T) {
-	useTestDb(t)
-	b := newTestP2PBridge(t)
-	task := &file.Tunnel{Id: 7, Mode: "p2p", Password: "secret", Status: false, Client: &file.Client{Id: 2}}
-	if err := file.GetDb().NewTask(task); err != nil {
+	db := useTestDb(t)
+	b := newTestP2PBridge(t, db)
+	task := &model.Tunnel{Id: 7, Mode: "secret", Password: "secret", Status: false, Client: &model.Client{Id: 2}}
+	if err := db.NewTask(task); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := visitorRequest(t, b, version.VERSION, p2pproto.Request{Password: crypt.Md5("secret")})
+	granted, _ := attachTest(t, b, "secret", "node-1", nil)
+	if granted.Code != legacy.P2PCodeRefused || !strings.Contains(granted.Message, "disabled") {
+		t.Fatalf("attach = %+v, want a refusal for the disabled task", granted)
+	}
+	reply, err := visitorRequest(t, b, version.VERSION, legacy.P2PRequest{Grant: "unknown"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply.Code != p2pproto.CodeRefused || !strings.Contains(reply.Message, "disabled") {
-		t.Fatalf("reply = %+v, want a refusal for the disabled task", reply)
+	if reply.Code != legacy.P2PCodeRefused || !strings.Contains(reply.Message, "grant") {
+		t.Fatalf("reply = %+v, want a refusal of the unknown grant", reply)
 	}
-	if n := b.p2p.Load().co.Stats().SessionsTotal; n != 0 {
+	if svc := b.p2p.Load(); svc.succeeded.Load()+svc.failed.Load() != 0 {
+		n := svc.succeeded.Load() + svc.failed.Load()
 		t.Fatalf("%d sessions created for a disabled task", n)
 	}
 }
 
+// A task that is not a secret task grants nothing; one whose target the
+// server reaches itself gets no direct path: the visitor relays.
+func TestP2PVisitorRefusedWithoutDirectAccess(t *testing.T) {
+	db := useTestDb(t)
+	b := newTestP2PBridge(t, db)
+	tcp := &model.Tunnel{Id: 8, Mode: "tcp", Port: 1, Password: "tcp-task", Status: true, Client: &model.Client{Id: 2}, Target: &model.Target{TargetStr: "127.0.0.1:1"}}
+	own := &model.Tunnel{Id: 9, Mode: "secret", Password: "own-client", Status: true, Client: &model.Client{Id: -1}, Target: &model.Target{TargetStr: "127.0.0.1:1"}}
+	for _, task := range []*model.Tunnel{tcp, own} {
+		if err := db.NewTask(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if granted, _ := attachTest(t, b, tcp.Password, "node-1", nil); granted.Code != legacy.P2PCodeRefused {
+		t.Fatalf("tcp task: attach = %+v, want a refusal", granted)
+	}
+	granted, _ := attachTest(t, b, own.Password, "node-1", nil)
+	if granted.Grant == "" || granted.Direct {
+		t.Fatalf("own client: attach = %+v, want a relay-only grant", granted)
+	}
+	reply, err := visitorRequest(t, b, version.VERSION, legacy.P2PRequest{Grant: granted.Grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Code != legacy.P2PCodeRefused || !strings.Contains(reply.Message, "relay only") {
+		t.Fatalf("reply = %+v, want a refusal", reply)
+	}
+	if svc := b.p2p.Load(); svc.succeeded.Load()+svc.failed.Load() != 0 {
+		n := svc.succeeded.Load() + svc.failed.Load()
+		t.Fatalf("%d sessions created", n)
+	}
+}
+
 func TestP2PVisitorWithOldNpcIsClosed(t *testing.T) {
-	b := newTestP2PBridge(t)
-	if _, err := visitorRequest(t, b, "0.34.7", p2pproto.Request{}); err == nil {
+	db := file.New(t.TempDir())
+	b := newTestP2PBridge(t, db)
+	if _, err := visitorRequest(t, b, "0.34.10", legacy.P2PRequest{}); err == nil {
 		t.Fatal("old npc got a reply")
 	}
-	if n := b.p2p.Load().co.Stats().SessionsTotal; n != 0 {
+	if svc := b.p2p.Load(); svc.succeeded.Load()+svc.failed.Load() != 0 {
+		n := svc.succeeded.Load() + svc.failed.Load()
 		t.Fatalf("%d sessions created for an old npc", n)
 	}
 }
 
 func TestP2PJoinClaim(t *testing.T) {
-	b := newTestP2PBridge(t)
+	db := file.New(t.TempDir())
+	b := newTestP2PBridge(t, db)
 	svc := b.p2p.Load()
 	id, token, inv, drop, err := svc.invite(2)
 	if err != nil {
@@ -154,5 +202,36 @@ func TestP2PJoinClaim(t *testing.T) {
 	drop()
 	if err := svc.claim(id, 2, token, joined); !errors.Is(err, errP2PUnknownInvite) {
 		t.Fatalf("join after the invitation ended = %v", err)
+	}
+}
+
+// A visitor that leaves while its provider is invited ends the wait at once,
+// not at the join timeout.
+func TestP2PWaitJoinSeesVisitorLeave(t *testing.T) {
+	svc := newTestP2PBridge(t, file.New(t.TempDir())).p2p.Load()
+	_, _, inv, drop, err := svc.invite(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	visitor, peer := net.Pipe()
+	pp, release, err := svc.open(t.Context(), coord.Peer{ID: holepunch.PeerID("client:1/a"), Signal: holepunch.StreamSignal(visitor)}, "client:2", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_ = peer.Close()
+	start := time.Now()
+	if _, state := waitJoin(svc, pp, inv); state != joinPairEnded {
+		t.Fatalf("wait = %v, want the pair ended", state)
+	}
+	if d := time.Since(start); d >= p2pJoinTimeout {
+		t.Fatalf("the visitor's leave was seen after %v", d)
+	}
+	// the library names the outcome and the session for the log
+	res, err := pp.Result()
+	var he *holepunch.Error
+	if !errors.As(err, &he) || he.Reason == "" || res.SessionID == "" {
+		t.Fatalf("result after the leave: %+v, %v", res, err)
 	}
 }

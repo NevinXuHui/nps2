@@ -134,7 +134,11 @@ actual=${actual%% *}
 [ "$actual" = "$expected" ] || die '安装包 SHA256 校验失败，未修改已安装程序'
 # Extract only the expected regular files; never unpack arbitrary archive paths.
 mkdir "$work/unpack"
-tar -xzf "$work/$archive" -C "$work/unpack" npc conf/npc.conf conf/multi_account.conf
+tar -xzf "$work/$archive" -C "$work/unpack" npc conf/npc.conf
+# Older client archives also carry this optional account file.
+if tar -tzf "$work/$archive" | grep -qx 'conf/multi_account.conf'; then
+  tar -xzf "$work/$archive" -C "$work/unpack" conf/multi_account.conf
+fi
 [ -f "$work/unpack/npc" ] && [ ! -L "$work/unpack/npc" ] || die '安装包缺少有效 npc'
 chmod 755 "$work/unpack/npc"
 "$work/unpack/npc" -version || die 'npc 无法在本机运行，请检查系统与用户空间架构'
@@ -174,6 +178,7 @@ if [ "$service" -eq 1 ] && [ -z "$vkey" ]; then
 fi
 for name in npc.conf multi_account.conf; do
   src=$work/unpack/conf/$name
+  if [ "$name" = multi_account.conf ] && [ ! -e "$src" ]; then continue; fi
   [ -f "$src" ] && [ ! -L "$src" ] || die "安装包缺少有效 $name"
   if [ ! -e "$config_dir/$name" ]; then
     (umask 077; cp "$src" "$config_dir/$name")

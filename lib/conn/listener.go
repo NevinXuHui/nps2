@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/djylb/netx"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/slogx"
 	"github.com/quic-go/quic-go"
 	"github.com/xtaci/kcp-go/v5"
 )
@@ -18,20 +18,25 @@ import (
 // its first stream or protocol upgrade before it is dropped.
 const HandshakeTimeout = 10 * time.Second
 
-const maxAcceptBackoff = time.Second
+// ListenKCP opens the KCP listener of the bridge on addr.
+func ListenKCP(addr string) (*kcp.Listener, error) {
+	return kcp.ListenWithOptions(addr, nil, 10, 3)
+}
 
-func NewKcpListenerAndProcess(addr string, f func(c net.Conn)) error {
-	kcpListener, err := kcp.ListenWithOptions(addr, nil, 10, 3)
-	if err != nil {
-		logs.Error("KCP listen error: %v", err)
-		return err
-	}
+// ListenKCPOn is ListenKCP on pc, which the caller closes.
+func ListenKCPOn(pc net.PacketConn) (*kcp.Listener, error) {
+	return kcp.ServeConn(nil, 10, 3, pc)
+}
+
+// ServeKCP hands every session l accepts to f. It returns once l fails or
+// is closed, and closes l.
+func ServeKCP(l *kcp.Listener, f func(c net.Conn)) error {
+	defer func() { _ = l.Close() }()
 	// Without a deadline AcceptKCP fails only once the listener is closed or
 	// its socket has failed, and keeps failing after that.
 	for {
-		c, err := kcpListener.AcceptKCP()
+		c, err := l.AcceptKCP()
 		if err != nil {
-			_ = kcpListener.Close()
 			return err
 		}
 		SetUdpSession(c)
@@ -39,57 +44,38 @@ func NewKcpListenerAndProcess(addr string, f func(c net.Conn)) error {
 	}
 }
 
-func NewQuicListenerAndProcess(addr string, tlsConfig *tls.Config, quicConfig *quic.Config, f func(c net.Conn)) error {
-	listener, err := quic.ListenAddr(addr, tlsConfig, quicConfig)
-	if err != nil {
-		logs.Error("QUIC listen error: %v", err)
-		return err
-	}
-	for {
-		// Accept fails only once the listener is closed.
-		sess, err := listener.Accept(context.Background())
-		if err != nil {
-			_ = listener.Close()
-			return err
-		}
-		go acceptQuicStream(sess, f)
-	}
+// ListenQUIC opens the QUIC listener of the bridge on addr.
+func ListenQUIC(addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (*quic.Listener, error) {
+	return quic.ListenAddr(addr, tlsConfig, quicConfig)
 }
 
-func acceptQuicStream(sess *quic.Conn, f func(c net.Conn)) {
+// AcceptQuicStream hands the first stream of sess to f, or closes sess when
+// none comes in time.
+func AcceptQuicStream(sess *quic.Conn, f func(c net.Conn)) {
 	ctx, cancel := context.WithTimeout(sess.Context(), HandshakeTimeout)
 	stream, err := sess.AcceptStream(ctx)
 	cancel()
 	if err != nil {
-		logs.Trace("QUIC accept stream error: %v", err)
+		log.Log(context.Background(), slogx.LevelTrace, "quic stream not accepted", "err", err)
 		_ = sess.CloseWithError(0, "closed")
 		return
 	}
 	f(NewQuicAutoCloseConn(stream, sess))
 }
 
-// Accept serves l until it is closed, backing off on transient errors.
-func Accept(l net.Listener, f func(c net.Conn)) {
-	var delay time.Duration
+// Accept serves l until it is closed or fails; netx.Accept retries
+// transient errors with a backoff.
+// Accept hands every connection l accepts to f until l fails or is closed.
+// It returns nil once l is closed and the accept error otherwise.
+func Accept(l net.Listener, f func(c net.Conn)) error {
 	for {
-		c, err := l.Accept()
+		c, err := netx.Accept(context.Background(), l)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return
+			if netx.IsClosed(err) {
+				return nil
 			}
-			if delay == 0 {
-				delay = 5 * time.Millisecond
-			} else {
-				delay = min(delay*2, maxAcceptBackoff)
-			}
-			logs.Warn("accept error: %v; retrying in %v", err, delay)
-			time.Sleep(delay)
-			continue
-		}
-		delay = 0
-		if c == nil {
-			logs.Warn("nil connection")
-			return
+			log.Error("accept failed", "listen", l.Addr().String(), "err", err)
+			return err
 		}
 		go f(c)
 	}

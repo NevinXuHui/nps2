@@ -2,12 +2,12 @@ package service
 
 import (
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
 )
 
 type GlobalService interface {
 	Save(SaveGlobalInput) error
-	Get() *file.Glob
+	Get() *model.Glob
 	BanList() []LoginBanRecord
 	Unban(key string) bool
 	UnbanAll()
@@ -33,21 +33,23 @@ func (s DefaultGlobalService) Save(input SaveGlobalInput) error {
 	if err != nil {
 		return err
 	}
-	g := new(file.Glob)
-	if old := s.repo().GetGlobal(); old != nil {
-		g.Node, g.Revision = old.Node, old.Revision
-	}
-	if err := checkClusterRevision(input.ExpectedRevision, g.Revision); err != nil {
-		return err
+	g := new(model.Glob)
+	if s.Backend.ClusterEnabled() {
+		if old := s.Backend.Repository.GetGlobal(); old != nil {
+			g.Node, g.Revision = old.Node, old.Revision
+		}
+		if err := s.Backend.checkClusterRevision(input.ExpectedRevision, g.Revision); err != nil {
+			return err
+		}
 	}
 	g.RateLimit = max(input.RateLimit, 0)
 	g.MaxConn = max(input.MaxConn, 0)
 	lists.applyTo(&g.SourceLists, "the global settings")
-	return s.repo().SaveGlobal(g)
+	return s.Backend.Repository.SaveGlobal(g)
 }
 
-func (s DefaultGlobalService) Get() *file.Glob {
-	return s.repo().GetGlobal()
+func (s DefaultGlobalService) Get() *model.Glob {
+	return s.Backend.Repository.GetGlobal()
 }
 
 func (s DefaultGlobalService) BanList() []LoginBanRecord {
@@ -63,7 +65,7 @@ func (s DefaultGlobalService) UnbanAll() {
 }
 
 func (s DefaultGlobalService) CleanBans() {
-	s.loginPolicy().Clean(true)
+	s.loginPolicy().Clean()
 }
 
 func (s DefaultGlobalService) loginPolicy() LoginPolicyService {
@@ -71,11 +73,4 @@ func (s DefaultGlobalService) loginPolicy() LoginPolicyService {
 		return s.LoginPolicy
 	}
 	return SharedLoginPolicy()
-}
-
-func (s DefaultGlobalService) repo() Repository {
-	if s.Backend.Repository != nil {
-		return s.Backend.Repository
-	}
-	return DefaultBackend().Repository
 }

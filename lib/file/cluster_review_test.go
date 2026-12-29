@@ -17,11 +17,10 @@ type reviewRuntimeBackend struct {
 func (b *reviewRuntimeBackend) Runtime() ([]cluster.Runtime, error) { return b.rows, nil }
 
 func TestClusterRuntimeRefreshAndSnapshotsConcurrent(t *testing.T) {
-	GetDb()
+
 	db, backend := clusterTestState(t)
-	old := Db
-	Db = &DbUtils{JsonDb: db}
-	t.Cleanup(func() { Db = old })
+
+
 	c := &Client{Id: 1, Flow: &Flow{}}
 	task := &Tunnel{Id: 1, Node: "b", Client: c, Flow: &Flow{}}
 	host := &Host{Id: 1, Node: "b", Client: c, Flow: &Flow{}}
@@ -30,7 +29,7 @@ func TestClusterRuntimeRefreshAndSnapshotsConcurrent(t *testing.T) {
 	db.Tasks.Store(1, task)
 	db.Tasks.Store(2, local)
 	db.Hosts.Store(1, host)
-	clusterState.backend = &reviewRuntimeBackend{testClusterBackend: backend, rows: []cluster.Runtime{
+	db.clusterState.backend = &reviewRuntimeBackend{testClusterBackend: backend, rows: []cluster.Runtime{
 		{Kind: "tasks", ID: 1, Node: "b", Updated: time.Now(), Data: []byte(`{"RunStatus":true,"AppliedRevision":4,"ApplyError":"remote"}`)},
 		{Kind: "hosts", ID: 1, Node: "b", Updated: time.Now(), Data: []byte(`{"AppliedRevision":4,"ApplyError":"remote"}`)},
 		{Kind: "clients", ID: 1, Node: "b", Updated: time.Now(), Data: []byte(`{"IsConnect":true}`)},
@@ -40,7 +39,7 @@ func TestClusterRuntimeRefreshAndSnapshotsConcurrent(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 100; i++ {
-			if err := ClusterRefreshRuntime(); err != nil {
+			if err := db.ClusterRefreshRuntime(); err != nil {
 				t.Error(err)
 				return
 			}
@@ -96,18 +95,18 @@ func TestClusterHostNormalizationAndOwnerDuplicateCheck(t *testing.T) {
 }
 
 func TestClusterNPCAndCertificateQueriesIgnoreForeignOwners(t *testing.T) {
-	GetDb()
+
 	db, _ := clusterTestState(t)
-	old := Db
-	Db = &DbUtils{JsonDb: db}
-	t.Cleanup(func() { Db = old })
+
+	Db := &DbUtils{JsonDb: db}
+
 	c := &Client{Id: 1}
 	db.Tasks.Store(1, &Tunnel{Id: 1, Node: "b", Port: 12345, Client: c})
 	db.Hosts.Store(2, &Host{Id: 2, Node: "b", Host: "same.example", Location: "/", Client: c, CertFile: "cert", KeyFile: "key"})
-	if _, ok := c.HasTunnel(&Tunnel{Port: 12345}); ok {
+	if _, ok := Db.ClientTunnel(c, &Tunnel{Port: 12345}); ok {
 		t.Error("foreign tunnel suppressed NPC local ingress")
 	}
-	if _, ok := c.HasHost(&Host{Host: "same.example", Location: "/"}); ok {
+	if _, ok := Db.ClientHost(c, &Host{Host: "same.example", Location: "/"}); ok {
 		t.Error("foreign host suppressed NPC local ingress")
 	}
 	seen := 0
@@ -117,10 +116,10 @@ func TestClusterNPCAndCertificateQueriesIgnoreForeignOwners(t *testing.T) {
 	}
 	db.Tasks.Store(3, &Tunnel{Id: 3, Node: "a", Port: 12345, Client: c})
 	db.Hosts.Store(4, &Host{Id: 4, Node: "a", Host: "same.example", Location: "/", Client: c, CertFile: "cert", KeyFile: "key"})
-	if got, ok := c.HasTunnel(&Tunnel{Port: 12345}); !ok || got.Id != 3 {
+	if got, ok := Db.ClientTunnel(c, &Tunnel{Port: 12345}); !ok || got.Id != 3 {
 		t.Error("local tunnel not found")
 	}
-	if got, ok := c.HasHost(&Host{Host: "same.example", Location: "/"}); !ok || got.Id != 4 {
+	if got, ok := Db.ClientHost(c, &Host{Host: "same.example", Location: "/"}); !ok || got.Id != 4 {
 		t.Error("local host not found")
 	}
 	Db.RangeClientCertHosts(1, func(h *Host) bool {
@@ -137,7 +136,7 @@ func TestClusterNoStoreTaskSkipsPersistentFlush(t *testing.T) {
 	db.Clients.Store(1, c)
 	persistent := &Tunnel{Id: 1, Client: c, Node: "a", Remark: "saved"}
 	data, _ := ClusterConfig("tasks", persistent)
-	clusterState.records["tasks:1"] = canonicalRecord(cluster.Record{Kind: "tasks", ID: 1, Node: "a", Version: 1, Data: data})
+	db.clusterState.records["tasks:1"] = canonicalRecord(cluster.Record{Kind: "tasks", ID: 1, Node: "a", Version: 1, Data: data})
 	db.Tasks.Store(1, persistent)
 	persistent.Remark = "unsaved legacy mutation"
 	utils := &DbUtils{JsonDb: db}
@@ -160,7 +159,7 @@ func TestClusterDeleteExpectedRejectsStalePageVersion(t *testing.T) {
 	db, backend := clusterTestState(t)
 	c := &Client{Id: 1, Revision: 2}
 	db.Clients.Store(1, c)
-	clusterState.records["clients:1"] = cluster.Record{Kind: "clients", ID: 1, Node: "a", Version: 2}
+	db.clusterState.records["clients:1"] = cluster.Record{Kind: "clients", ID: 1, Node: "a", Version: 2}
 	// Use the management contract dynamically so the initial red run can compile.
 	type expectedDeleter interface {
 		ClusterDeleteExpected(string, int, int64) error

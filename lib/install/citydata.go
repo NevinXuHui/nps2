@@ -52,23 +52,11 @@ func CityDataVersion(ipPath string) string {
 
 // UpdateCityData pins both databases to one official data commit and verifies
 // Git blob digests over verified HTTPS before replacing each file atomically.
-// UpdateAllGeoData refreshes both access-rule files and city databases.
-func UpdateAllGeoData(ipPath, sitePath string) (*GeoUpdate, error) {
-	result, err := UpdateGeoData(ipPath, sitePath)
-	if err != nil {
-		return result, err
-	}
-	cities, err := UpdateCityData(ipPath)
-	if cities != nil {
-		result.Updated = append(result.Updated, cities.Updated...)
-	}
-	return result, err
-}
 
 func UpdateCityData(ipPath string) (*CityUpdate, error) {
-	return updateCityData(newHTTPClient(), ipPath, "https://api.github.com/repos/"+cityRepository, "https://raw.githubusercontent.com/"+cityRepository)
+	return updateCityData(&http.Client{Timeout: 5 * time.Minute}, ipPath, "https://api.github.com/repos/"+cityRepository, "https://raw.githubusercontent.com/"+cityRepository)
 }
-func updateCityData(c *httpClient, ipPath, apiBase, rawBase string) (*CityUpdate, error) {
+func updateCityData(c *http.Client, ipPath, apiBase, rawBase string) (*CityUpdate, error) {
 	result := &CityUpdate{}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -77,7 +65,7 @@ func updateCityData(c *httpClient, ipPath, apiBase, rawBase string) (*CityUpdate
 		if err != nil {
 			return nil, err
 		}
-		resp, err := c.verified.Do(req)
+		resp, err := c.Do(req)
 		if err != nil {
 			return nil, err
 		}

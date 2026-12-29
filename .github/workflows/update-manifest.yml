@@ -1,0 +1,50 @@
+name: Renew update manifest
+
+# The update manifest of a release expires (see scripts/release_manifest.sh);
+# signing it again keeps self-update working between releases.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 1 * *'
+
+jobs:
+  renew:
+    # Shared with the release_manifest job of pkg.yml: each reads the manifest,
+    # changes it and publishes it, so one running over another would lose a release.
+    concurrency:
+      group: update-manifest
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Build the selfupdate tool
+        run: go build -o "$RUNNER_TEMP/selfupdate" github.com/djylb/selfupdate/cmd/selfupdate
+
+      - name: Download the update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download channel --dir dist --pattern manifest.json
+
+      - name: Renew the update manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          SELFUPDATE: ${{ runner.temp }}/selfupdate
+        run: bash scripts/release_manifest.sh --renew dist
+
+      - name: Publish the update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish_manifest.sh dist

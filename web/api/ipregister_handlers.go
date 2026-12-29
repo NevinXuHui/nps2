@@ -1,16 +1,16 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"html/template"
-	"strconv"
 	"time"
 
-	"github.com/djylb/nps/lib/ipreg"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/logevent"
 	"github.com/djylb/nps/web/framework"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/djylb/nps/web/ui"
+	"github.com/djylb/slogx"
 )
 
 // ipRegisterSpec is the public page on which visitors register their
@@ -54,7 +54,7 @@ func (a *App) renderIPRegisterPage(c Context, base string, login bool) {
 	}
 	m := data.Map()
 	m["key"] = requestString(c, "key")
-	m["ip"] = requestVisitorIP(c, cfg)
+	m["ip"] = VisitorIP(c, cfg)
 	m["hour_options"] = ipRegisterHourOptions
 	m["login_link"] = login
 	renderPage(c, newStandaloneSpecPage(ipRegisterSpec, m))
@@ -78,28 +78,25 @@ var ipRegisterHourOptions = []IPRegisterHourOption{
 func (a *App) IPRegister(c Context) {
 	cfg := a.currentConfig()
 	policy := a.loginPolicy()
-	ip := requestVisitorIP(c, cfg)
+	ip := VisitorIP(c, cfg)
 	if policy.IsIPBanned(ip) {
 		c.RespondJSON(200, IPRegisterResponse{Msg: "too many attempts, try again later"})
 		return
 	}
 	if cfg.Feature.OpenCaptcha && !framework.VerifyCaptcha(requestString(c, framework.CaptchaIDField), requestString(c, framework.CaptchaValueField)) {
-		policy.RecordFailure(ip, true)
+		policy.RecordIPFailure(ip)
 		c.RespondJSON(200, IPRegisterResponse{Msg: "the verification code is wrong"})
 		return
 	}
 	id, until, err := a.Services.Clients.RegisterVisitorIP(requestString(c, "key"), ip, requestIntValue(c, "hours"))
 	if err != nil {
 		if errors.Is(err, webservice.ErrRegisterKeyInvalid) {
-			policy.RecordFailure(ip, true)
+			slogx.Emit(context.Background(), log, &logevent.AuthFailed, "src_ip", ip, "role", "visitor", "reason", "bad_key")
+			policy.RecordIPFailure(ip)
 		}
 		c.RespondJSON(200, IPRegisterResponse{Msg: "invalid registration key"})
 		return
 	}
-	owner := "client " + strconv.Itoa(id)
-	if id == ipreg.AnyClient {
-		owner = "every client"
-	}
-	logs.Info("Registered IP %s for %s until %s on the registration page", ip, owner, until.Format(time.DateTime))
+	log.Info("visitor ip registered", "src_ip", ip, "client", id, "until", until)
 	c.RespondJSON(200, IPRegisterResponse{Status: 1, Msg: "ip registered", IP: ip, Until: until.Format(time.DateTime)})
 }

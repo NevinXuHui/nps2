@@ -1,40 +1,44 @@
 package routers
 
 import (
-	"crypto/tls"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/runenv"
 	"github.com/djylb/nps/lib/servercfg"
-	"github.com/djylb/nps/web/controllers"
+	"github.com/djylb/nps/lib/version"
+	webapi "github.com/djylb/nps/web/api"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/gin-gonic/gin"
 )
 
 type requestParamFixture struct {
+	db      *file.DbUtils
 	handler http.Handler
 	cookies []*http.Cookie
-	clientA *file.Client
-	clientB *file.Client
-	clientC *file.Client
-	hostOfB *file.Host
+	clientA *model.Client
+	clientB *model.Client
+	clientC *model.Client
+	hostOfB *model.Host
 }
 
 func newRequestParamFixture(t *testing.T) *requestParamFixture {
 	t.Helper()
-	oldConfPath := common.ConfPath
-	common.ConfPath = testRepoRoot(t)
-	t.Cleanup(func() { common.ConfPath = oldConfPath })
+	oldConfPath := runenv.ConfPath
+	runenv.ConfPath = testRepoRoot(t)
+	t.Cleanup(func() { runenv.ConfPath = oldConfPath })
 
-	resetTestDB(t)
-	controllers.RemoveAllLoginBan()
+	db := resetTestDB(t)
+	webservice.SharedLoginPolicy().RemoveAllBans()
 	configPath := writeTestConfig(t, "nps.conf", strings.Join([]string{
 		"web_username=admin",
 		"web_password=secret",
@@ -47,18 +51,21 @@ func newRequestParamFixture(t *testing.T) *requestParamFixture {
 		t.Fatalf("Load() error = %v", err)
 	}
 
-	f := &requestParamFixture{}
-	f.clientA = createTestClient(t, 101, "operator", "op-secret")
-	f.clientB = createTestClient(t, 102, "operator-b", "op-secret-b")
-	f.clientC = createTestClient(t, 103, "other", "other-secret")
-	createTestTunnel(t, 201, f.clientA, 19081)
-	createTestTunnel(t, 203, f.clientC, 19083)
-	f.hostOfB = createTestHost(t, 301, f.clientB, "b.example.test")
-	createTestHost(t, 302, f.clientC, "c.example.test")
+	f := &requestParamFixture{db: db}
+	f.clientA = createTestClient(t, db, 101, "operator", "op-secret")
+	f.clientB = createTestClient(t, db, 102, "operator-b", "op-secret-b")
+	f.clientC = createTestClient(t, db, 103, "other", "other-secret")
+	createTestTunnel(t, db, 201, f.clientA, 19081)
+	createTestTunnel(t, db, 203, f.clientC, 19083)
+	f.hostOfB = createTestHost(t, db, 301, f.clientB, "b.example.test")
+	createTestHost(t, db, 302, f.clientC, "c.example.test")
 
-	crypt.InitTls(tls.Certificate{})
 	gin.SetMode(gin.TestMode)
-	f.handler = Init()
+	handler, err := Init(db, testIdentity(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.handler = handler
 	f.cookies = sessionCookiesFromIdentity(t, servercfg.Current(), (&webservice.SessionIdentity{
 		Version:       webservice.SessionIdentityVersion,
 		Authenticated: true,
@@ -72,7 +79,7 @@ func newRequestParamFixture(t *testing.T) *requestParamFixture {
 	return f
 }
 
-func performJSONRequest(handler http.Handler, path string, cookies []*http.Cookie, payload map[string]interface{}) *httptest.ResponseRecorder {
+func performJSONRequest(handler http.Handler, path string, cookies []*http.Cookie, payload map[string]any) *httptest.ResponseRecorder {
 	body, _ := json.Marshal(payload)
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
@@ -92,7 +99,7 @@ func TestRequestIntTrimsSpace(t *testing.T) {
 		t.Fatalf("padded id: status=%d body=%s", resp.Code, resp.Body.String())
 	}
 
-	resp = performJSONRequest(f.handler, "/api/v1/index/getonetunnel", f.cookies, map[string]interface{}{"id": " 201"})
+	resp = performJSONRequest(f.handler, "/api/v1/index/getonetunnel", f.cookies, map[string]any{"id": " 201"})
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "\"Id\":201") {
 		t.Fatalf("padded json id: status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -124,30 +131,26 @@ func TestRequestIntTrimsSpace(t *testing.T) {
 
 func TestEditHostClientSelection(t *testing.T) {
 	f := newRequestParamFixture(t)
-	base := map[string]interface{}{
+	base := map[string]any{
 		"id":     f.hostOfB.Id,
 		"host":   f.hostOfB.Host,
 		"target": "127.0.0.1:80",
 	}
-	with := func(extra map[string]interface{}) map[string]interface{} {
-		payload := make(map[string]interface{}, len(base)+len(extra))
-		for k, v := range base {
-			payload[k] = v
-		}
-		for k, v := range extra {
-			payload[k] = v
-		}
+	with := func(extra map[string]any) map[string]any {
+		payload := make(map[string]any, len(base)+len(extra))
+		maps.Copy(payload, base)
+		maps.Copy(payload, extra)
 		return payload
 	}
 	ownerOf := func() int {
-		host, err := file.GetDb().GetHostById(f.hostOfB.Id)
+		host, err := f.db.GetHostById(f.hostOfB.Id)
 		if err != nil {
 			t.Fatalf("GetHostById() error = %v", err)
 		}
 		return host.Client.Id
 	}
 
-	resp := performJSONRequest(f.handler, "/api/v1/index/edithost", f.cookies, with(map[string]interface{}{"client_id": f.clientC.Id}))
+	resp := performJSONRequest(f.handler, "/api/v1/index/edithost", f.cookies, with(map[string]any{"client_id": f.clientC.Id}))
 	if resp.Code != http.StatusForbidden {
 		t.Fatalf("json client_id outside scope status = %d, want 403", resp.Code)
 	}
@@ -169,7 +172,7 @@ func TestEditHostClientSelection(t *testing.T) {
 		t.Fatalf("host client after edit without client_id = %d, want %d", got, f.clientB.Id)
 	}
 
-	resp = performJSONRequest(f.handler, "/api/v1/index/edithost", f.cookies, with(map[string]interface{}{"client_id": f.clientA.Id}))
+	resp = performJSONRequest(f.handler, "/api/v1/index/edithost", f.cookies, with(map[string]any{"client_id": f.clientA.Id}))
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "\"status\":1") {
 		t.Fatalf("edit to own client: status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -178,8 +181,8 @@ func TestEditHostClientSelection(t *testing.T) {
 	}
 
 	f.clientB.MaxTunnelNum = 1
-	createTestHost(t, 304, f.clientB, "b2.example.test")
-	resp = performJSONRequest(f.handler, "/api/v1/index/edithost", f.cookies, with(map[string]interface{}{"client_id": f.clientB.Id}))
+	createTestHost(t, f.db, 304, f.clientB, "b2.example.test")
+	resp = performJSONRequest(f.handler, "/api/v1/index/edithost", f.cookies, with(map[string]any{"client_id": f.clientB.Id}))
 	if !strings.Contains(resp.Body.String(), "\"status\":0") {
 		t.Fatalf("edit to client at limit should fail, status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -199,10 +202,10 @@ func TestEditResourceVirtualClientSelection(t *testing.T) {
 	for _, resource := range []string{"tunnel", "host"} {
 		t.Run(resource, func(t *testing.T) {
 			f := newRequestParamFixture(t)
-			createTestClient(t, -1, "", "")
-			createTestClient(t, -2, "", "")
-			state := NewState(nil)
-			backend := webservice.DefaultBackend()
+			createTestClient(t, f.db, -1, "", "")
+			createTestClient(t, f.db, -2, "", "")
+			state := NewState(webapi.NewWithOptions(nil, webapi.Options{Store: f.db}))
+			backend := webservice.NewBackend(f.db, nil)
 			backend.Runtime = virtualClientEditRuntime{backend.Runtime}
 			state.App.Services.Index = webservice.DefaultIndexService{Backend: backend}
 			engine := gin.New()
@@ -216,19 +219,19 @@ func TestEditResourceVirtualClientSelection(t *testing.T) {
 			if resource == "host" {
 				action, id = "edithost", 301
 			}
-			payload := map[string]interface{}{"id": id, "target": "127.0.0.1:80"}
+			payload := map[string]any{"id": id, "target": "127.0.0.1:80"}
 			if resource == "host" {
 				payload["host"] = f.hostOfB.Host
 			}
 			owner := func() int {
 				if resource == "host" {
-					h, err := file.GetDb().GetHostById(id)
+					h, err := f.db.GetHostById(id)
 					if err != nil {
 						t.Fatal(err)
 					}
 					return h.Client.Id
 				}
-				task, err := file.GetDb().GetTask(id)
+				task, err := f.db.GetTask(id)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -273,5 +276,29 @@ func TestEditResourceVirtualClientSelection(t *testing.T) {
 				t.Fatalf("move back to regular client: owner=%d body=%s", owner(), resp.Body.String())
 			}
 		})
+	}
+}
+
+func TestVersionAndStaticCacheHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.js"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	engine.Use(versionHeaderMiddleware())
+	engine.Group("", staticCacheMiddleware()).Static("/static", dir)
+	for target, want := range map[string]string{
+		"/static/a.js?v=abc": "public, max-age=31536000, immutable",
+		"/static/a.js":       "no-cache",
+	} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if got := rec.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: Cache-Control %q, want %q", target, got, want)
+		}
+		if rec.Header().Get(versionHeaderName) != version.VERSION {
+			t.Errorf("%s: version header %q", target, rec.Header().Get(versionHeaderName))
+		}
 	}
 }

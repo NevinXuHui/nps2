@@ -7,6 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/djylb/nps/lib/model"
+
 	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/rate"
 )
@@ -18,12 +20,10 @@ func (visibleRateConn) Close() error                { return nil }
 
 func TestVisibleClientsRateSortBeforePaging(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		old := file.GetDb()
-		file.Db = &file.DbUtils{JsonDb: &file.JsonDb{}}
-		t.Cleanup(func() { file.Db = old })
+		db := file.New(t.TempDir())
 		for id := 1; id <= 4; id++ {
-			client := &file.Client{Id: id, Remark: "visible", Rate: rate.NewRate(0), NoDisplay: id == 4}
-			file.Db.JsonDb.Clients.Store(id, client)
+			client := &model.Client{Id: id, Remark: "visible", Rate: rate.NewRate(0), NoDisplay: id == 4}
+			db.JsonDb.Clients.Store(id, client)
 			conn := rate.NewRateConn(visibleRateConn{bytes.NewReader(make([]byte, id*100))}, client.Rate)
 			if _, err := conn.Write(make([]byte, id*200)); err != nil {
 				t.Fatal(err)
@@ -42,8 +42,8 @@ func TestVisibleClientsRateSortBeforePaging(t *testing.T) {
 				if order == "desc" {
 					want = []int{3, 1}
 				}
-				for offset := 0; offset < 2; offset++ {
-					rows, total := (defaultRepository{}).ListVisibleClients(ListClientsInput{Offset: offset, Limit: 1, Sort: field, Order: order, Search: "visible", Visibility: ClientVisibility{PrimaryClientID: 1, ClientIDs: []int{1, 3, 4}}})
+				for offset := range 2 {
+					rows, total := (storeRepository{db: db}).ListVisibleClients(ListClientsInput{Offset: offset, Limit: 1, Sort: field, Order: order, Search: "visible", Visibility: ClientVisibility{PrimaryClientID: 1, ClientIDs: []int{1, 3, 4}}})
 					if total != 2 || len(rows) != 1 || rows[0].Id != want[offset] {
 						t.Fatalf("%s %s page %d: total=%d rows=%+v want=%d", field, order, offset, total, rows, want[offset])
 					}

@@ -117,7 +117,7 @@ func (a *App) AccessLogs(c Context) {
 		for i, row := range result.Rows {
 			ips[i] = row.SourceIP
 		}
-		ipFile, _ := acl.GeoFiles()
+		ipFile, _, _ := acl.GeoFiles()
 		countries := accessCountryResolver.Lookup(ipFile, ips)
 		rows := make([]accessLogFailureRow, len(result.Rows))
 		for i, row := range result.Rows {
@@ -138,7 +138,7 @@ func (a *App) AccessLogs(c Context) {
 	for i, row := range result.Rows {
 		ips[i] = row.SourceIP
 	}
-	ipFile, _ := acl.GeoFiles()
+	ipFile, _, _ := acl.GeoFiles()
 	countries := accessCountryResolver.Lookup(ipFile, ips)
 	rows := make([]accessLogCountryRow, len(result.Rows))
 	for i, row := range result.Rows {

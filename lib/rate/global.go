@@ -6,7 +6,7 @@ import "github.com/djylb/byterate"
 // NewRateConn wraps, on top of the limit of the connection's client.
 var (
 	globalRate    byterate.Rate
-	globalTraffic = byterate.NewSharedCounter()
+	globalTraffic = new(byterate.Counter)
 	globalGroup   byterate.Group
 )
 
@@ -48,7 +48,8 @@ func ResetGlobalTraffic() { SetGlobalTraffic(0, 0) }
 func RootGroup() *byterate.Group { return &globalGroup }
 
 func init() {
-	globalGroup.SetReadLimiter(&globalRate)
-	globalGroup.SetWriteLimiter(&globalRate)
-	globalGroup.SetTraffic(globalTraffic)
+	globalGroup.SetLimiters(&globalRate, &globalRate)
+	// A new Counter counts nothing else yet: no overlap to refuse.
+	_ = globalGroup.SetTraffic(globalTraffic)
+	globalTraffic.SampleEverySecond()
 }

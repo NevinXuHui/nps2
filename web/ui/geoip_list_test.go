@@ -11,10 +11,10 @@ import (
 )
 
 func TestGeoIPPickerRendering(t *testing.T) {
-	oldIP, oldSite := acl.GeoFiles()
-	t.Cleanup(func() { acl.SetGeoData(oldIP, oldSite) })
+	oldIP, oldSite, oldASN := acl.GeoFiles()
+	t.Cleanup(func() { acl.SetGeoData(oldIP, oldSite, oldASN) })
 	path := filepath.Join(t.TempDir(), "geoip.dat")
-	acl.SetGeoData(path, "")
+	acl.SetGeoData(path, "", "")
 	SetRoot(filepath.Join("..", "views"))
 	t.Cleanup(func() { SetRoot("") })
 	page := &Page{Template: "global/index.html", Data: map[string]interface{}{
@@ -57,9 +57,9 @@ func TestGeoIPPickerRendering(t *testing.T) {
 }
 
 func TestCityPickerPreservesExistingRules(t *testing.T) {
-	oldIP, oldSite := acl.GeoFiles()
-	t.Cleanup(func() { acl.SetGeoData(oldIP, oldSite) })
-	acl.SetGeoData(filepath.Join(t.TempDir(), "missing.dat"), "")
+	oldIP, oldSite, oldASN := acl.GeoFiles()
+	t.Cleanup(func() { acl.SetGeoData(oldIP, oldSite, oldASN) })
+	acl.SetGeoData(filepath.Join(t.TempDir(), "missing.dat"), "", "")
 	SetRoot(filepath.Join("..", "views"))
 	t.Cleanup(func() { SetRoot("") })
 	body, err := RenderToString(&Page{Template: "global/index.html", Data: map[string]interface{}{

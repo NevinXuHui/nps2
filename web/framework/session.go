@@ -7,11 +7,13 @@ import (
 	"sync"
 
 	"github.com/djylb/nps/lib/instancekey"
-	"github.com/djylb/nps/lib/logs"
 	"github.com/djylb/nps/lib/servercfg"
+	"github.com/djylb/slogx"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/sessions"
 )
+
+var log = slogx.Module("web")
 
 const sessionName = "nps_session"
 
@@ -67,7 +69,7 @@ func newSessionState(w http.ResponseWriter, r *http.Request, cfg *servercfg.Snap
 
 	session, err := store.Get(r, sessionName)
 	if err != nil {
-		logs.Warn("Invalid web session cookie, resetting session: %v", err)
+		log.Debug("invalid session cookie reset", "err", err)
 		_ = clearSessionCookie(store, w, r)
 		session = newBlankSession(store)
 	}
@@ -91,7 +93,7 @@ func EnsureSession(g *gin.Context) error {
 	return nil
 }
 
-func SessionValue(g *gin.Context, key string) interface{} {
+func SessionValue(g *gin.Context, key string) any {
 	session := sessionStateFromContext(g)
 	if session == nil {
 		return nil
@@ -99,7 +101,7 @@ func SessionValue(g *gin.Context, key string) interface{} {
 	return session.Get(key)
 }
 
-func SetSessionValue(g *gin.Context, key string, value interface{}) error {
+func SetSessionValue(g *gin.Context, key string, value any) error {
 	if err := EnsureSession(g); err != nil {
 		return err
 	}
@@ -122,14 +124,14 @@ func sessionStateFromContext(g *gin.Context) *sessionState {
 	return nil
 }
 
-func (s *sessionState) Get(key string) interface{} {
+func (s *sessionState) Get(key string) any {
 	if s == nil || s.session == nil {
 		return nil
 	}
 	return s.session.Values[key]
 }
 
-func (s *sessionState) Set(key string, value interface{}) error {
+func (s *sessionState) Set(key string, value any) error {
 	if s == nil || s.session == nil {
 		return nil
 	}
@@ -156,9 +158,14 @@ func (s *sessionState) save() error {
 // saveSessionCookie saves session into the Set-Cookie headers of w,
 // replacing any cookie of the session set there before.
 func saveSessionCookie(session *sessions.Session, r *http.Request, w http.ResponseWriter) error {
+	if session.Options != nil && secureRequest(r) {
+		options := *session.Options
+		options.Secure = true
+		session.Options = &options
+	}
 	rec := cookieRecorder{header: http.Header{}}
 	if err := session.Save(r, rec); err != nil {
-		logs.Warn("Save web session: %v", err)
+		log.Warn("session not saved", "err", err)
 		return err
 	}
 	h := w.Header()
@@ -171,6 +178,19 @@ func saveSessionCookie(session *sessions.Session, r *http.Request, w http.Respon
 	}
 	h["Set-Cookie"] = append(kept, rec.header.Values("Set-Cookie")...)
 	return nil
+}
+
+// secureRequest reports whether the browser reached the panel over https,
+// directly or through a proxy that says so. Browsers drop Secure cookies set
+// over plain http from any host but localhost, so the cookie is Secure only
+// then; a forged header can only make it stricter.
+func secureRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	// a chain of proxies lists one value each; the first is the browser's
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
 // cookieRecorder collects the headers a session save sets.

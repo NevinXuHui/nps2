@@ -4,10 +4,27 @@ on:
   workflow_dispatch:
   release:
     types: [ published ]
-    branches: [ master ]
 
 jobs:
+  # The jobs upload to the release named by lib/version: a tag that does not
+  # match it would put the files on another release.
+  check_version:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v4
+
+      - name: Match the version to the tag
+        run: |
+          version=$(grep -oP '(?<=const VERSION = ")[^"]*' lib/version/version.go)
+          echo "NPS version: $version"
+          if [ "${{ github.ref_type }}" = tag ] && [ "v$version" != "${{ github.ref_name }}" ]; then
+            echo "::error::lib/version says $version but the tag is ${{ github.ref_name }}"
+            exit 1
+          fi
+
   build_assets:
+    needs: check_version
     runs-on: ubuntu-latest
 
     steps:
@@ -31,8 +48,8 @@ jobs:
 
       - name: Build
         run: |
-          chmod +x build.assets.sh
-          ./build.assets.sh
+          chmod +x scripts/build_assets.sh
+          scripts/build_assets.sh
 
       - name: Get NPS version
         id: version
@@ -59,20 +76,8 @@ jobs:
             -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
             -d '{"event_type":"trigger-update"}'
 
-      - name: Trigger Sync to nps-mirror
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
-        run: |
-          curl -X POST https://api.github.com/repos/djylb/nps-mirror/dispatches \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
-            -d '{
-              "event_type": "sync_nps_release",
-              "client_payload": {
-                "tag": "v${{ env.NPS_VERSION }}"
-              }
-            }'
-
   build_assets_old:
+    needs: check_version
     runs-on: ubuntu-latest
 
     steps:
@@ -105,8 +110,8 @@ jobs:
 
       - name: Build (old)
         run: |
-          chmod +x build.assets.old.sh
-          ./build.assets.old.sh
+          chmod +x scripts/build_assets_old.sh
+          scripts/build_assets_old.sh
 
       - name: Get NPS version
         id: version
@@ -126,7 +131,74 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  release_manifest:
+    # Shared with update-manifest.yml: each reads the manifest, changes it and
+    # publishes it, so one running over another would lose a release.
+    concurrency:
+      group: update-manifest
+      cancel-in-progress: false
+    needs: [ build_assets, build_assets_old ]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Get NPS version
+        run: |
+          version=$(grep -oP '(?<=const VERSION = ")[^"]*' lib/version/version.go)
+          echo "NPS version: $version"
+          echo "NPS_VERSION=$version" >> $GITHUB_ENV
+
+      - name: Build the selfupdate tool
+        run: go build -o "$RUNNER_TEMP/selfupdate" github.com/djylb/selfupdate/cmd/selfupdate
+
+      - name: Download release archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "v${NPS_VERSION}" --dir dist \
+            --pattern '*_server.tar.gz' --pattern '*_client.tar.gz' \
+            --pattern '*_server_old.tar.gz' --pattern '*_client_old.tar.gz'
+
+      # Only a missing release may start an empty manifest: any other failure
+      # would drop the published releases of every version.
+      - name: Download the update manifest, if any
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p previous
+          if out=$(gh release view channel --json tagName 2>&1); then
+            gh release download channel --dir previous --pattern manifest.json
+            echo "PREVIOUS_MANIFEST=previous/manifest.json" >> "$GITHUB_ENV"
+          elif [[ "$out" != *"release not found"* ]]; then
+            echo "$out" >&2
+            exit 1
+          fi
+
+      - name: Sign the update manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          SELFUPDATE: ${{ runner.temp }}/selfupdate
+        run: bash scripts/release_manifest.sh "$NPS_VERSION" dist
+
+      - name: Publish the update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish_manifest.sh dist
+
   build_android:
+    needs: check_version
     runs-on: ubuntu-latest
     env:
       API: '24'
@@ -173,8 +245,8 @@ jobs:
           NDK_CACHE_DIR: ${{ env.NDK_CACHE_DIR }}
           NDK: ${{ env.NDK_CACHE_DIR }}/android-ndk-${{ env.NDK_VERSION }}
         run: |
-          chmod +x build.android.sh
-          ./build.android.sh
+          chmod +x scripts/build_android.sh
+          scripts/build_android.sh
           ls -l android_libs_client.tar.gz || true
 
       - name: Get NPS version
@@ -201,3 +273,32 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
             -d '{"event_type":"trigger-update"}'
+
+  # Old releases update from the mirror, so it does not wait for a signed
+  # manifest; it follows the release once every job has uploaded.
+  sync_mirror:
+    needs: [ build_assets, build_assets_old, build_android, release_manifest ]
+    if: >-
+      always() &&
+      (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') &&
+      needs.build_assets.result == 'success' &&
+      needs.build_assets_old.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v4
+
+      - name: Read the version
+        run: echo "NPS_VERSION=$(sed -n 's/^const VERSION = "\(.*\)"$/\1/p' lib/version/version.go)" >> "$GITHUB_ENV"
+
+      - name: Trigger Sync to nps-mirror
+        run: |
+          curl -X POST https://api.github.com/repos/djylb/nps-mirror/dispatches \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
+            -d '{
+              "event_type": "sync_nps_release",
+              "client_payload": {
+                "tag": "v${{ env.NPS_VERSION }}"
+              }
+            }'

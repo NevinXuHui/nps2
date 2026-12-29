@@ -2,13 +2,22 @@ package client
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/djylb/nps/lib/model"
+
+	"github.com/djylb/netx"
 	"github.com/djylb/netx/socks5"
+	"github.com/djylb/nps/lib/config"
+	"github.com/djylb/nps/lib/conn"
 )
 
 // serveOnce accepts one connection on a new listener and runs handle on it.
@@ -47,7 +56,7 @@ func httpProxy(t *testing.T, got chan<- *http.Request) net.Listener {
 
 // socks5Proxy answers one no-auth SOCKS5 CONNECT request, reports the
 // requested address and then echoes the tunnel.
-func socks5Proxy(t *testing.T, got chan<- socks5.Addr) net.Listener {
+func socks5Proxy(t *testing.T, got chan<- netx.Addr) net.Listener {
 	return serveOnce(t, func(c net.Conn) {
 		hdr := make([]byte, 2)
 		if _, err := io.ReadFull(c, hdr); err != nil {
@@ -95,7 +104,7 @@ func TestGetProxyConnHttp(t *testing.T) {
 	got := make(chan *http.Request, 1)
 	ln := httpProxy(t, got)
 
-	c, err := GetProxyConn("http://user:pass@"+ln.Addr().String(), "example.com:443", 2*time.Second, "")
+	c, err := conn.DialProxy("http://user:pass@"+ln.Addr().String(), "example.com:443", 2*time.Second, "")
 	if err != nil {
 		t.Fatalf("GetProxyConn: %v", err)
 	}
@@ -119,7 +128,7 @@ func TestGetProxyConnWithoutSchemeIsHttp(t *testing.T) {
 	got := make(chan *http.Request, 1)
 	ln := httpProxy(t, got)
 
-	c, err := GetProxyConn(ln.Addr().String(), "example.com:443", 2*time.Second, "")
+	c, err := conn.DialProxy(ln.Addr().String(), "example.com:443", 2*time.Second, "")
 	if err != nil {
 		t.Fatalf("GetProxyConn: %v", err)
 	}
@@ -133,10 +142,10 @@ func TestGetProxyConnWithoutSchemeIsHttp(t *testing.T) {
 func TestGetProxyConnSocks5(t *testing.T) {
 	for _, scheme := range []string{"socks5", "socks5h"} {
 		t.Run(scheme, func(t *testing.T) {
-			got := make(chan socks5.Addr, 1)
+			got := make(chan netx.Addr, 1)
 			ln := socks5Proxy(t, got)
 
-			c, err := GetProxyConn(scheme+"://"+ln.Addr().String(), "example.com:443", 2*time.Second, "")
+			c, err := conn.DialProxy(scheme+"://"+ln.Addr().String(), "example.com:443", 2*time.Second, "")
 			if err != nil {
 				t.Fatalf("GetProxyConn: %v", err)
 			}
@@ -151,7 +160,7 @@ func TestGetProxyConnSocks5(t *testing.T) {
 }
 
 func TestGetProxyConnEnvironment(t *testing.T) {
-	got := make(chan socks5.Addr, 1)
+	got := make(chan netx.Addr, 1)
 	ln := socks5Proxy(t, got)
 	target := serveOnce(t, func(c net.Conn) { _, _ = io.Copy(struct{ io.Writer }{c}, c) })
 
@@ -161,7 +170,7 @@ func TestGetProxyConnEnvironment(t *testing.T) {
 	t.Setenv("NO_PROXY", "127.0.0.1")
 
 	// example.com goes through ALL_PROXY.
-	c, err := GetProxyConn("", "example.com:443", 2*time.Second, "")
+	c, err := conn.DialProxy("", "example.com:443", 2*time.Second, "")
 	if err != nil {
 		t.Fatalf("GetProxyConn via ALL_PROXY: %v", err)
 	}
@@ -172,7 +181,7 @@ func TestGetProxyConnEnvironment(t *testing.T) {
 	}
 
 	// 127.0.0.1 is in NO_PROXY and is dialed directly.
-	c, err = GetProxyConn("", target.Addr().String(), 2*time.Second, "")
+	c, err = conn.DialProxy("", target.Addr().String(), 2*time.Second, "")
 	if err != nil {
 		t.Fatalf("GetProxyConn bypassing ALL_PROXY: %v", err)
 	}
@@ -213,12 +222,49 @@ func TestGetProxyConnTimesOutOnSilentProxy(t *testing.T) {
 
 	for _, scheme := range []string{"http", "https", "socks5", "socks5h", "socks4a"} {
 		start := time.Now()
-		_, err := GetProxyConn(scheme+"://"+ln.Addr().String(), "example.com:443", 200*time.Millisecond, "")
+		_, err := conn.DialProxy(scheme+"://"+ln.Addr().String(), "example.com:443", 200*time.Millisecond, "")
 		if err == nil {
 			t.Fatalf("%s: expected an error from a silent proxy", scheme)
 		}
 		if d := time.Since(start); d > 2*time.Second {
 			t.Fatalf("%s: proxy handshake not bounded by timeout, took %v", scheme, d)
 		}
+	}
+}
+
+// A silent server, or one lost in the middle, must end the config exchange
+// with an error so that the client reconnects.
+func TestExchangeConfigFailsOnDeadLink(t *testing.T) {
+	task := &model.Tunnel{Mode: "tcp", Ports: "1"}
+	cnf := &config.Config{CommonConfig: &config.CommonConfig{VKey: "k"}, Tasks: []*model.Tunnel{task}}
+	fsm := NewFileServerManager(t.Context())
+	t.Cleanup(fsm.CloseAll)
+
+	t.Run("silent", func(t *testing.T) {
+		a, b := net.Pipe()
+		defer func() { _ = a.Close(); _ = b.Close() }()
+		_, err := exchangeConfig(conn.NewConn(a), cnf, time.Now().Add(100*time.Millisecond))
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("exchangeConfig = %v, want a deadline error", err)
+		}
+	})
+	t.Run("lost after a reply", func(t *testing.T) {
+		a, b := net.Pipe()
+		defer func() { _ = a.Close() }()
+		go func() {
+			defer func() { _ = b.Close() }()
+			_, _ = b.Write([]byte{0}) // isPub
+			_, _ = io.ReadAll(b)
+		}()
+		_, err := exchangeConfig(conn.NewConn(a), cnf, time.Now().Add(200*time.Millisecond))
+		if err == nil {
+			t.Fatal("exchangeConfig = nil, want an error for the missing task status")
+		}
+	})
+}
+
+func TestStartFromFileReturnsConfigError(t *testing.T) {
+	if err := StartFromFile(context.Background(), filepath.Join(t.TempDir(), "missing.conf")); err == nil {
+		t.Fatal("StartFromFile with a missing config returned nil")
 	}
 }

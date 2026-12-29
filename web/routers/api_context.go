@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/djylb/nps/lib/textutil"
 	webapi "github.com/djylb/nps/web/api"
 	"github.com/djylb/nps/web/framework"
 	"github.com/gin-gonic/gin"
@@ -52,7 +53,7 @@ func (c *ginAPIContext) Bool(key string, def ...bool) bool {
 		}
 		return false
 	}
-	parsed, _ := strconv.ParseBool(value)
+	parsed, _ := textutil.ParseBool(value)
 	return parsed
 }
 
@@ -68,19 +69,15 @@ func (c *ginAPIContext) RemoteAddr() string {
 	return c.gin.Request.RemoteAddr
 }
 
-func (c *ginAPIContext) ClientIP() string {
-	return c.gin.ClientIP()
-}
-
 func (c *ginAPIContext) RequestHeader(key string) string {
 	return c.gin.GetHeader(key)
 }
 
-func (c *ginAPIContext) SessionValue(key string) interface{} {
+func (c *ginAPIContext) SessionValue(key string) any {
 	return framework.SessionValue(c.gin, key)
 }
 
-func (c *ginAPIContext) SetSessionValue(key string, value interface{}) error {
+func (c *ginAPIContext) SetSessionValue(key string, value any) error {
 	return framework.SetSessionValue(c.gin, key, value)
 }
 
@@ -88,7 +85,7 @@ func (c *ginAPIContext) DeleteSessionValue(key string) error {
 	return framework.DeleteSessionValue(c.gin, key)
 }
 
-func (c *ginAPIContext) RespondJSON(status int, value interface{}) {
+func (c *ginAPIContext) RespondJSON(status int, value any) {
 	c.gin.JSON(status, value)
 }
 

@@ -16,11 +16,11 @@ func TestCitySearchRequiresLogin(t *testing.T) {
 	if err := servercfg.Load(configPath); err != nil {
 		t.Fatal(err)
 	}
-	oldIP, oldSite := acl.GeoFiles()
-	t.Cleanup(func() { acl.SetGeoData(oldIP, oldSite) })
-	acl.SetGeoData(filepath.Join(t.TempDir(), "missing.dat"), "")
+	oldIP, oldSite, oldASN := acl.GeoFiles()
+	t.Cleanup(func() { acl.SetGeoData(oldIP, oldSite, oldASN) })
+	acl.SetGeoData(filepath.Join(t.TempDir(), "missing.dat"), "", "")
 	gin.SetMode(gin.TestMode)
-	handler := Init()
+	handler := mustInit(t, resetTestDB(t))
 	path := "/nps/api/v1/index/cities?q=杭州"
 	if got := performFormRequest(handler, http.MethodGet, path, nil, nil).Code; got != http.StatusUnauthorized {
 		t.Errorf("anonymous city search = %d, want 401", got)

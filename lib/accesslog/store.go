@@ -19,9 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/djylb/nps/lib/logs"
 	"github.com/google/uuid"
-	"gopkg.in/natefinch/lumberjack.v2"
+	"log/slog"
 )
 
 type Record struct {
@@ -72,7 +71,7 @@ type Result struct {
 type Store struct {
 	mu        sync.Mutex
 	db        *sql.DB
-	writer    *lumberjack.Logger
+	writer    *recordWriter
 	active    map[string]*Session
 	recent    map[string]Record
 	order     []string
@@ -122,12 +121,16 @@ func Open(root string, db *sql.DB, days int) (*Store, error) {
 				s.recent[id] = r
 			}
 		}
-		s.writer = &lumberjack.Logger{Filename: filepath.Join(dir, "access.jsonl"), MaxSize: 10, MaxBackups: 7, MaxAge: days}
-		f, err := os.OpenFile(s.writer.Filename, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		path := filepath.Join(dir, "access.jsonl")
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
 			return nil, err
 		}
 		f.Close()
+		s.writer, err = newRecordWriter(path, days)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -190,11 +193,11 @@ func (s *Store) save(r Record) {
 	} else if err == nil {
 		s.mu.Lock()
 		s.remember(r)
-		_, err = s.writer.Write(append(b, '\n'))
+		err = s.writer.Write(append(b, '\n'))
 		s.mu.Unlock()
 	}
 	if err != nil {
-		logs.Warn("access log persistence failed: %v", err)
+		slog.Warn("access log persistence failed", "err", err)
 	}
 }
 
@@ -212,7 +215,7 @@ func (s *Store) cleaner() {
 				_, err := s.db.ExecContext(ctx, `DELETE FROM nps_access_logs WHERE started_at < ? AND state <> 'active' LIMIT 5000`, cutoff.UTC())
 				cancel()
 				if err != nil {
-					logs.Warn("access log retention failed: %v", err)
+					slog.Warn("access log retention failed", "err", err)
 				}
 			}
 			s.mu.Lock()

@@ -15,7 +15,7 @@ func TestDisconnectCleanupSerializesNewRegistrations(t *testing.T) {
 	db.Tasks.Store(task.Id, task)
 	db.Hosts.Store(host.Id, host)
 	var snapshot *DisconnectedResources
-	WithNPCRegistration(func() { snapshot = db.SnapshotDisconnectedResources(c.Id) })
+	db.WithNPCRegistration(func() { snapshot = db.SnapshotDisconnectedResources(c.Id) })
 	checked, release, cleaned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		db.CleanupDisconnectedResources(snapshot, func() bool { close(checked); <-release; return false }, func(int) {}, func(int) {})
@@ -62,11 +62,11 @@ func TestDisconnectCleanupSerializesNewRegistrations(t *testing.T) {
 }
 
 func TestNPCRefreshTakesOverOldResourceIdentity(t *testing.T) {
-	GetDb()
+
 	db, _ := clusterTestState(t)
-	previousDb := Db
-	Db = &DbUtils{JsonDb: db}
-	t.Cleanup(func() { Db = previousDb })
+
+	Db := &DbUtils{JsonDb: db}
+
 	c := &Client{Id: 941, Cnf: &Config{}, Flow: &Flow{}}
 	task := &Tunnel{Id: 942, Port: 12345, Node: "a", NoStore: true, Client: c, Mode: "tcp", Status: false, Revision: 7, Flow: &Flow{InletFlow: 11}, Target: &Target{TargetStr: "old:1"}}
 	host := &Host{Id: 943, Node: "a", NoStore: true, Client: c, Host: "refresh.example", Location: "/", IsClose: true, Flow: &Flow{InletFlow: 12}, Target: &Target{TargetStr: "old:1"}}
@@ -74,7 +74,7 @@ func TestNPCRefreshTakesOverOldResourceIdentity(t *testing.T) {
 	db.Tasks.Store(task.Id, task)
 	db.Hosts.Store(host.Id, host)
 	var snapshot *DisconnectedResources
-	WithNPCRegistration(func() { snapshot = db.SnapshotDisconnectedResources(c.Id) })
+	db.WithNPCRegistration(func() { snapshot = db.SnapshotDisconnectedResources(c.Id) })
 	next, err := Db.RefreshNPCTask(task, &Tunnel{Mode: "tcp", ServerIp: "127.0.0.1", Target: &Target{TargetStr: "new:2"}})
 	if err != nil {
 		t.Fatal(err)
@@ -97,10 +97,10 @@ func TestNPCRefreshTakesOverOldResourceIdentity(t *testing.T) {
 	if nextHost.Client != c || nextHost.Flow != host.Flow {
 		t.Fatal("host refresh detached live client/traffic")
 	}
-	if got, ok := c.HasTunnel(next); !ok || got != next {
+	if got, ok := Db.ClientTunnel(c, next); !ok || got != next {
 		t.Fatal("HasTunnel retained old task identity")
 	}
-	if got, ok := c.HasHost(nextHost); !ok || got != nextHost {
+	if got, ok := Db.ClientHost(c, nextHost); !ok || got != nextHost {
 		t.Fatal("HasHost retained old host identity")
 	}
 }
@@ -118,7 +118,7 @@ func TestDisconnectCleanupRemovesOnlyCapturedOwnedNoStoreResources(t *testing.T)
 	db.Tasks.Store(foreign.Id, foreign)
 	db.Hosts.Store(host.Id, host)
 	var snapshot *DisconnectedResources
-	WithNPCRegistration(func() { snapshot = db.SnapshotDisconnectedResources(c.Id) })
+	db.WithNPCRegistration(func() { snapshot = db.SnapshotDisconnectedResources(c.Id) })
 	tasks, hosts := 0, 0
 	db.CleanupDisconnectedResources(snapshot, func() bool { return false }, func(id int) {
 		if id != 952 {

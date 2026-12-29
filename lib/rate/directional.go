@@ -9,9 +9,9 @@ import (
 // Directional shares independent visitor-to-backend and backend-to-visitor
 // buckets across all connections belonging to one tunnel or domain entry.
 type Directional struct {
+	group     byterate.Group
 	upload    byterate.Rate
 	download  byterate.Rate
-	group     byterate.Group
 	groupOnce sync.Once
 	parentMu  sync.Mutex
 	pinned    bool
@@ -35,7 +35,10 @@ func (d *Directional) Throughput() (int64, int64) {
 
 // Group is the tunnel/domain level. A nil parent keeps its current ancestry.
 func (d *Directional) Group(parent *byterate.Group) *byterate.Group {
-	d.groupOnce.Do(func() { d.group.SetReadLimiter(&d.download); d.group.SetWriteLimiter(&d.upload) })
+	d.groupOnce.Do(func() {
+		d.group.SetLimiters(&d.download, &d.upload)
+		d.group.Traffic().SampleEverySecond()
+	})
 	if parent != nil && parent != &d.group {
 		d.parentMu.Lock()
 		d.pinned = true

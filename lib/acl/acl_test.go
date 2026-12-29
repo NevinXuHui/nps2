@@ -14,17 +14,17 @@ import (
 )
 
 func TestNormalizeSource(t *testing.T) {
-	got, err := NormalizeSource(ScopeUser, []string{" 1.2.3.4 ", "", "# comment", "10.1.2.3/8", "192.168.*", "1.2.3.4", "geoip:private", "[2001:db8::1]:80", "a\r\nb.c"})
-	want := []string{"1.2.3.4", "10.0.0.0/8", "192.168.0.0/16", "geoip:private", "2001:db8::1"}
+	got, err := NormalizeSource(ScopeUser, []string{" 1.2.3.4 ", "", "# comment", "10.1.2.3/8", "192.168.*", "1.2.3.4", "geoip:private", "[2001:db8::1]:80", "a\r\nb.c", "1.1.1.1-1.1.1.5"})
+	want := []string{"1.2.3.4", "10.0.0.0/8", "192.168.0.0/16", "geoip:private", "1.1.1.1-1.1.1.5"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("rules = %q, want %q", got, want)
 	}
-	// "a" and "b.c" are no IP rules
+	// "a" and "b.c" are no IP rules, and a source has no port to match
 	var re *RuleError
-	if !errors.As(err, &re) || len(re.errs) != 2 || !errors.Is(err, geomatch.ErrKindDisabled) {
-		t.Fatalf("err = %v, want the two host names rejected", err)
+	if !errors.As(err, &re) || len(re.errs) != 3 || !errors.Is(err, geomatch.ErrKindDisabled) || !errors.Is(err, geomatch.ErrPortsDisabled) {
+		t.Fatalf("err = %v, want the port rule and the two host names rejected", err)
 	}
-	if !strings.Contains(err.Error(), "line 9") {
+	if !strings.Contains(err.Error(), "line 8") || !strings.Contains(err.Error(), "line 10") {
 		t.Fatalf("err = %v, want line numbers", err)
 	}
 }
@@ -63,7 +63,7 @@ func TestNormalizeDest(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the rules mean what geomatch defines; a bare host name is a keyword
-	want := "full:example.com\nkeyword:ads.example\n*.sub.com\ndomain:root.com\n10.0.0.0/8\n1.2.3.4"
+	want := "full:example.com\nads.example\n*.sub.com\ndomain:root.com\n10.0.0.0/8\n1.2.3.4:80\nkeyword:ads.example"
 	if got != want {
 		t.Fatalf("rules = %q, want %q", got, want)
 	}
@@ -82,7 +82,7 @@ func addr(s string) net.Addr {
 
 func mustSource(t *testing.T, priority int, black, white []string) *Source {
 	t.Helper()
-	s, err := CompileSource(ScopeUser, priority, black, white)
+	s, err := CompileSource(ScopeUser, priority, black, white, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,21 +158,21 @@ func TestLevels(t *testing.T) {
 }
 
 func TestGeoIPWithoutData(t *testing.T) {
-	s, err := CompileSource(ScopeUser, DenyFirst, []string{"geoip:cn", "1.2.3.4"}, nil)
+	s, err := CompileSource(ScopeUser, DenyFirst, []string{"geoip:cn", "1.2.3.4"}, nil, nil)
 	if !errors.Is(err, geomatch.ErrGeoData) {
 		t.Fatalf("err = %v, want the geoip: rule skipped for missing data", err)
 	}
 	if Allows(addr("1.2.3.4:1"), nil, nil, s) {
 		t.Fatal("the other rules were not applied")
 	}
-	w, _ := CompileSource(ScopeUser, DenyFirst, nil, []string{"geoip:cn"})
-	if Allows(addr("1.2.3.4:1"), nil, nil, w) {
-		t.Fatal("a whitelist whose rules all failed allowed an address")
+	w, _ := CompileSource(ScopeUser, DenyFirst, nil, []string{"geoip:cn"}, nil)
+	if !Allows(addr("1.2.3.4:1"), nil, nil, w) {
+		t.Fatal("a whitelist lacking its geodata file denied an address")
 	}
 }
 
 func TestDestPolicy(t *testing.T) {
-	d, err := CompileDest(1, "full:example.com\n*.example.org\nads")
+	d, err := CompileDest(1, "full:example.com\n*.example.org\nads", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestDestPolicy(t *testing.T) {
 			t.Errorf("Allows(%q) = %v, want %v", a, got, want)
 		}
 	}
-	if d, _ := CompileDest(0, "example.com"); d != nil || !d.Allows("x:1") {
+	if d, _ := CompileDest(0, "example.com", nil); d != nil || !d.Allows("x:1") {
 		t.Fatal("off mode compiled a list")
 	}
 }
@@ -190,9 +190,9 @@ func TestRejectedRulesSayWhy(t *testing.T) {
 	if _, err := NormalizeDest("ful:example.com"); !errors.Is(err, geomatch.ErrInvalidRule) {
 		t.Fatalf("misspelt kind: err = %v, want it rejected", err)
 	}
-	_, err := NormalizeSource(ScopeUser, []string{"1.1.1.1-1.1.1.5"})
+	_, err := NormalizeSource(ScopeUser, []string{"1.1.1.1:80"})
 	if !errors.Is(err, geomatch.ErrInvalidRule) {
-		t.Fatalf("IP range: err = %v, want it rejected", err)
+		t.Fatalf("source port: err = %v, want it rejected", err)
 	}
 	_, err = NormalizeSource(ScopeUser, []string{"example.com"})
 	var ke *geomatch.KindError
@@ -201,31 +201,34 @@ func TestRejectedRulesSayWhy(t *testing.T) {
 	}
 }
 
-func TestGeoGenerationGrowsWhenAFileChanges(t *testing.T) {
+func TestRefreshGeoDataTagsOwner(t *testing.T) {
 	old := geo.Files()
 	t.Cleanup(func() { geo.SetFiles(old) })
 	path := filepath.Join(t.TempDir(), "geoip.dat")
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	SetGeoData(path, "")
-	_, _ = CompileSource(ScopeUser, DenyFirst, []string{"geoip:cn"}, nil)
-	before := GeoGeneration()
-	if GeoGeneration() != before {
-		t.Fatal("generation grew without a change")
+	SetGeoData(path, "", "")
+	src, _ := CompileSource(ScopeUser, DenyFirst, []string{"geoip:cn"}, nil, "owner")
+	RefreshGeoData() // lists of other tests compiled with other files
+	if RefreshGeoData().Changed() {
+		t.Fatal("refresh changed a list without a file change")
 	}
 	if err := os.WriteFile(path, []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	future := time.Now().Add(time.Hour)
 	_ = os.Chtimes(path, future, future)
-	if GeoGeneration() == before {
-		t.Fatal("generation did not grow after the geoip file changed")
+	res := RefreshGeoData()
+	if !slices.ContainsFunc(append(res.Replaced, res.Failed...), func(l *geomatch.Live) bool {
+		return l == src.black && l.Tag() == "owner"
+	}) {
+		t.Fatalf("refresh = %+v, want the tagged list", res)
 	}
 }
 
 func TestDecideNamesLevel(t *testing.T) {
-	client, err := CompileSource(ScopeUser, DenyFirst, []string{"192.0.2.0/24"}, nil)
+	client, err := CompileSource(ScopeUser, DenyFirst, []string{"192.0.2.0/24"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +240,7 @@ func TestDecideNamesLevel(t *testing.T) {
 
 // Older versions stored the lines entered on a page as one rule.
 func TestCompileSourceSplitsStoredLines(t *testing.T) {
-	s, err := CompileSource(ScopeUser, DenyFirst, []string{"203.0.113.9\n\n10.9.9.9\r\n"}, nil)
+	s, err := CompileSource(ScopeUser, DenyFirst, []string{"203.0.113.9\n\n10.9.9.9\r\n"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,5 +254,66 @@ func TestCompileSourceSplitsStoredLines(t *testing.T) {
 	}
 	if got, _ := NormalizeSource(ScopeUser, []string{"203.0.113.9\n10.9.9.9"}); len(got) != 2 {
 		t.Errorf("NormalizeSource = %q, want two rules", got)
+	}
+}
+
+func TestMissingGeoDataAllows(t *testing.T) {
+	old1, old2, old3 := GeoFiles()
+	defer SetGeoData(old1, old2, old3)
+	for name, set := range map[string]func(){
+		"missing": func() {
+			SetGeoData(filepath.Join(t.TempDir(), "a.dat"), filepath.Join(t.TempDir(), "b.dat"), filepath.Join(t.TempDir(), "c.csv"))
+		},
+		"not configured": func() { SetGeoData("", "", "") },
+	} {
+		set()
+		white, err := CompileSource(ScopeGlobal, DenyFirst, nil, []string{"geoip:cn", "10.0.0.1"}, nil)
+		if err == nil {
+			t.Fatalf("%s: no rule error", name)
+		}
+		if !AllowsString("1.1.1.1:80", white, nil, nil) {
+			t.Errorf("%s: whitelist denied", name)
+		}
+		black, _ := CompileSource(ScopeGlobal, DenyFirst, []string{"geoip:cn", "1.1.1.1"}, nil, nil)
+		if AllowsString("1.1.1.1:80", black, nil, nil) || !AllowsString("2.2.2.2:80", black, nil, nil) {
+			t.Errorf("%s: blacklist rules beside the geo rule not applied", name)
+		}
+		dest, _ := CompileDest(int(geomatch.ModeAllowlist), "geosite:cn", nil)
+		if !dest.Allows("example.com:80") {
+			t.Errorf("%s: destination whitelist denied", name)
+		}
+	}
+	// Without a dat rule a whitelist still restricts.
+	white, _ := CompileSource(ScopeGlobal, DenyFirst, nil, []string{"10.0.0.1"}, nil)
+	if AllowsString("1.1.1.1:80", white, nil, nil) {
+		t.Error("plain whitelist allowed")
+	}
+}
+
+func TestASNRule(t *testing.T) {
+	old := geo.Files()
+	t.Cleanup(func() { geo.SetFiles(old) })
+	path := filepath.Join(t.TempDir(), "asn.csv")
+	csv := "1.1.1.0,1.1.1.255,13335,\"Cloudflare\"\n2606:4700::,2606:4700::ffff,13335,\"Cloudflare\"\n8.8.8.0,8.8.8.255,15169,\"Google\"\n"
+	if err := os.WriteFile(path, []byte(csv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	SetGeoData("", "", path)
+	black, err := CompileSource(ScopeUser, DenyFirst, []string{"asn:AS13335"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if AllowsString("1.1.1.1:80", black, nil, nil) || AllowsString("[2606:4700::1]:80", black, nil, nil) {
+		t.Error("blacklisted AS allowed")
+	}
+	if !AllowsString("8.8.8.8:80", black, nil, nil) {
+		t.Error("other AS denied")
+	}
+	white, err := CompileSource(ScopeUser, DenyFirst, nil, []string{"asn:!13335"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if AllowsString("1.1.1.1:80", white, nil, nil) || !AllowsString("8.8.8.8:80", white, nil, nil) {
+		t.Error("negated asn: whitelist")
 	}
 }

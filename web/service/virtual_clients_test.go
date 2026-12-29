@@ -4,7 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/djylb/nps/lib/file"
+	npsbridge "github.com/djylb/nps/bridge"
+	"github.com/djylb/nps/lib/model"
 )
 
 func TestVirtualClientAuthorization(t *testing.T) {
@@ -32,12 +33,12 @@ func TestVirtualClientAuthorization(t *testing.T) {
 type virtualClientRepo struct {
 	stubRepository
 	deleted, updatedIndex int
-	client                *file.Client
+	client                *model.Client
 }
 
 func (r *virtualClientRepo) DeleteClient(int) error                     { r.deleted++; return nil }
 func (r *virtualClientRepo) ReplaceClientVKeyIndex(string, string, int) { r.updatedIndex++ }
-func (r *virtualClientRepo) GetClient(int) (*file.Client, error)        { return r.client, nil }
+func (r *virtualClientRepo) GetClient(int) (*model.Client, error)       { return r.client, nil }
 
 type virtualClientRuntime struct {
 	stubRuntime
@@ -45,18 +46,21 @@ type virtualClientRuntime struct {
 	disconnected []int
 }
 
-func (r *virtualClientRuntime) RequestClientUpdate(int) (int, error) { r.updateCalls++; return 1, nil }
-func (r *virtualClientRuntime) DisconnectClient(id int)              { r.disconnected = append(r.disconnected, id) }
+func (r *virtualClientRuntime) RequestClientUpdate(int) (int, error)        { r.updateCalls++; return 1, nil }
+func (r *virtualClientRuntime) VirtualServices() []npsbridge.VirtualService { return nil }
+func (r *virtualClientRuntime) ClientConnected(int) bool                    { return false }
+func (r *virtualClientRuntime) ClientLink(int) *model.ClientLink            { return nil }
+func (r *virtualClientRuntime) DisconnectClient(id int)                     { r.disconnected = append(r.disconnected, id) }
 
 func TestVirtualClientManagementAndRemoteGuards(t *testing.T) {
-	client := &file.Client{Id: -1, Status: true, VerifyKey: "virtual-key", Cnf: &file.Config{}, Flow: &file.Flow{}}
+	client := &model.Client{Id: -1, Status: true, VerifyKey: "virtual-key", Cnf: &model.Config{}, Flow: &model.Flow{}}
 	repo := &virtualClientRepo{client: client}
 	runtime := &virtualClientRuntime{}
 	svc := DefaultClientService{Backend: Backend{Repository: repo, Runtime: runtime}}
 	if _, err := svc.Get(-1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Edit(EditClientInput{ID: -1, IsAdmin: true, VKey: "virtual-key", Remark: "updated", RateLimit: 128, MaxConn: 5}); err != nil {
+	if err := svc.Edit(EditClientInput{ID: -1, IsAdmin: true, VKey: "virtual-key", Remark: "updated", RateLimit: 128, MaxConn: 5}); err != nil {
 		t.Fatal(err)
 	}
 	if client.Remark != "updated" || client.MaxConn != 5 || client.RateLimit != 128 || repo.updatedIndex != 0 {

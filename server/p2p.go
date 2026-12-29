@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"math"
 	"net/netip"
 	"strings"
@@ -8,9 +9,10 @@ import (
 	"github.com/djylb/holepunch/protocol"
 	"github.com/djylb/holepunch/stun"
 	"github.com/djylb/nps/bridge"
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/logevent"
 	"github.com/djylb/nps/lib/servercfg"
+	"github.com/djylb/nps/lib/textutil"
+	"github.com/djylb/slogx"
 )
 
 // p2pSTUNOff is the p2p_stun_servers value that hands the clients no STUN
@@ -22,12 +24,13 @@ const p2pSTUNOff = "none"
 func startP2P(b *bridge.Bridge, cfg *servercfg.Snapshot) {
 	port := cfg.Network.P2PPort
 	if port <= 0 {
-		logs.Info("P2P is off: p2p_port is not set")
+		log.Info("p2p off", "reason", "no_port")
 		return
 	}
 	err := b.StartP2P(bridge.P2PConfig{
 		BasePort:    port,
 		IP:          cfg.Network.P2PIP,
+		IPv6:        p2pIPv6Configured(cfg.Network.P2PIP),
 		STUNServers: p2pSTUNServers(cfg.P2P.STUNServers),
 		Timeouts: protocol.Timeouts{
 			ProbeTimeoutMs:     millis(cfg.P2P.ProbeTimeoutMs),
@@ -42,13 +45,13 @@ func startP2P(b *bridge.Bridge, cfg *servercfg.Snapshot) {
 		},
 	})
 	if err != nil {
-		logs.Error("P2P is off: the NAT observer cannot use UDP ports %d-%d: %v", port, port+2, err)
+		slogx.Emit(context.Background(), log, &logevent.ListenFailed, slogx.KeyMsg, "p2p off: nat observer cannot use udp ports", "route", "p2p", "port", port, "count", 3, "reason", logevent.NetReason(err), "err", err)
 		return
 	}
 	if !p2pIPv6Configured(cfg.Network.P2PIP) {
-		logs.Info("P2P over IPv6 is off: p2p_ip %q names IPv4 only; leave p2p_ip empty to detect both IPv4 and IPv6", cfg.Network.P2PIP)
+		log.Warn("p2p over ipv6 off", "detail", "p2p_ip names ipv4 only; leave it empty to detect both")
 	}
-	logs.Info("P2P NAT observers started on UDP ports %d-%d, announced per client from p2p_ip %q", port, port+2, cfg.Network.P2PIP)
+	log.Info("p2p nat observers started", "route", "p2p", "port", port, "count", 3)
 }
 
 // millis converts a configured millisecond value; the library clamps it to
@@ -67,14 +70,14 @@ func p2pSTUNServers(v string) []string {
 	case strings.EqualFold(v, p2pSTUNOff):
 		return nil
 	}
-	return common.HandleArrEmptyVal(strings.Split(strings.ReplaceAll(v, " ", ""), ","))
+	return textutil.HandleArrEmptyVal(strings.Split(strings.ReplaceAll(v, " ", ""), ","))
 }
 
 // p2pIPv6Configured reports whether p2p_ip lets IPv6 be announced: it is
 // empty, or names :: , an IPv6 address or a host name (which may have AAAA
 // records).
 func p2pIPv6Configured(p2pIP string) bool {
-	entries := common.HandleArrEmptyVal(strings.Split(p2pIP, ","))
+	entries := textutil.HandleArrEmptyVal(strings.Split(p2pIP, ","))
 	if len(entries) == 0 {
 		return true
 	}

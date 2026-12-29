@@ -6,378 +6,69 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/internal/coreproto/coreapi"
 	"github.com/djylb/nps/lib/config"
-	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/mux"
-	"github.com/quic-go/quic-go"
+	"github.com/djylb/nps/lib/model"
 )
 
-// fakeRelay plays the bridge's side of a visitor tunnel: it accepts the
-// manager's secret connections and hands each link to serve.
-type fakeRelay struct {
-	links atomic.Int32
-}
+// stubVisitor serves every link it opens with fn, on the far end of a pipe.
+type stubVisitor func(target string, c net.Conn)
 
-// newTestManager returns a manager whose visitor tunnel ends in a fake relay
-// that runs serve for every secret connection.
-func newTestManager(t *testing.T, serve func(lk *conn.Link, c net.Conn)) (*P2PManager, *fakeRelay) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	clientSide, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverSide, err := ln.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay := &fakeRelay{}
-	server := mux.NewMux(serverSide, "tcp", 30, false)
-	t.Cleanup(func() { _ = server.Close() })
+func (f stubVisitor) OpenLink(_ context.Context, r coreapi.LinkRequest) (net.Conn, error) {
+	a, b := net.Pipe()
 	go func() {
-		for {
-			mc, err := server.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				c := conn.NewConn(mc)
-				defer func() { _ = c.Close() }()
-				if flag, err := c.ReadFlag(); err != nil || flag != common.WorkSecret {
-					return
-				}
-				_, _ = c.GetShortLenContent() // uuid
-				_, _ = c.GetShortLenContent() // padding
-				if _, err := c.GetShortContent(32); err != nil {
-					return
-				}
-				lk, err := c.GetLinkInfo()
-				if err != nil {
-					return
-				}
-				relay.links.Add(1)
-				serve(lk, c)
-			}()
-		}
+		defer func() { _ = b.Close() }()
+		f(r.Target, b)
 	}()
-	ctx, cancel := context.WithCancel(context.Background())
-	mgr := &P2PManager{
-		ctx:        ctx,
-		cancel:     cancel,
-		pCancel:    cancel,
-		cfg:        &config.CommonConfig{Client: &file.Client{Cnf: &file.Config{}}},
-		peers:      make(map[string]*p2pPeer),
-		secretConn: mux.NewMux(clientSide, "tcp", 30, true),
-	}
-	t.Cleanup(mgr.Close)
-	return mgr, relay
+	return a, nil
 }
 
-// newTestTransport connects a QUIC transport over loopback the way the
-// punched path is connected, with the pinned certificates, and returns it
-// with the accepting side's connection.
-func newTestTransport(t *testing.T, serverCfg *quic.Config) (*p2pTransport, *quic.Conn) {
-	tr, sc, _ := newTestTransportDrop(t, serverCfg)
-	return tr, sc
-}
-
-// dropConn is a PacketConn that silently drops everything while drop is
-// set: a path that broke without a word, as when a NAT mapping expires.
-type dropConn struct {
-	net.PacketConn
-	drop atomic.Bool
-}
-
-func (c *dropConn) WriteTo(b []byte, addr net.Addr) (int, error) {
-	if c.drop.Load() {
-		return len(b), nil
-	}
-	return c.PacketConn.WriteTo(b, addr)
-}
-
-func (c *dropConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	for {
-		n, addr, err := c.PacketConn.ReadFrom(b)
-		if err != nil || !c.drop.Load() {
-			return n, addr, err
-		}
-	}
-}
-
-// newTestTransportDrop is newTestTransport whose visitor socket can be cut
-// silently.
-func newTestTransportDrop(t *testing.T, serverCfg *quic.Config) (*p2pTransport, *quic.Conn, *dropConn) {
-	t.Helper()
-	pin := p2pLocalPin()
-	pcS, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pcC, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	trS := &quic.Transport{Conn: pcS}
-	t.Cleanup(func() { _ = trS.Close(); _ = pcS.Close() })
-	ln, err := trS.Listen(p2pServerTLS(pin), serverCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	dc := &dropConn{PacketConn: pcC}
-	trC := &quic.Transport{Conn: dc}
-	qc, err := trC.Dial(ctx, pcS.LocalAddr(), p2pClientTLS(pin), &quic.Config{MaxIdleTimeout: 30 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sc, err := ln.Accept(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := newP2PTransport(qc, trC, pcC.Close)
-	t.Cleanup(func() { tr.Close(p2pCodeClosed, "test") })
-	return tr, sc, dc
-}
-
-// echoLink answers a relayed connection by echoing it.
-func echoLink(_ *conn.Link, c net.Conn) { _, _ = io.Copy(c, c) }
-
-func TestP2pBridgeWaitsForDirectPathWithoutRelay(t *testing.T) {
-	mgr, _ := newTestManager(t, echoLink)
-	b := &P2pBridge{mgr: mgr, peer: newP2PPeer(mgr, "pw", "test"), timeout: 80 * time.Millisecond}
-	start := time.Now()
-	_, err := b.SendLinkInfo(0, &conn.Link{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "timeout waiting for the P2P direct path") {
-		t.Fatalf("SendLinkInfo() error = %v, want direct path timeout", err)
-	}
-	if elapsed := time.Since(start); elapsed < 60*time.Millisecond {
-		t.Fatalf("SendLinkInfo() returned after %s, before the bridge timeout", elapsed)
-	}
-}
-
-// A direct path whose QUIC connection dies is taken out of use as soon as
-// the connection reports it, and the next connection is relayed.
-func TestP2PPeerDropsDeadDirectPathAndRelays(t *testing.T) {
-	mgr, relay := newTestManager(t, echoLink)
-	peer := newP2PPeer(mgr, "pw", "test")
-	tr, remote := newTestTransport(t, &quic.Config{MaxIdleTimeout: 5 * time.Second})
-	held := make(chan struct{})
-	go func() {
-		peer.hold(tr)
-		close(held)
-	}()
-	waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if peer.waitActive(waitCtx) != tr {
-		t.Fatal("transport was not installed")
-	}
-
-	_ = remote.CloseWithError(0, "gone")
-	select {
-	case <-held:
-	case <-time.After(time.Second):
-		t.Fatal("dead direct path was not noticed within 1s")
-	}
-	if peer.active() != nil {
-		t.Fatal("dead direct path still in use")
-	}
-
-	b := &P2pBridge{mgr: mgr, local: &config.LocalServer{Password: "pw"}, peer: peer, secret: true, timeout: time.Second}
-	c, err := b.SendLinkInfo(0, conn.NewLink("tcp", "127.0.0.1:1", false, false, "", false), nil)
-	if err != nil {
-		t.Fatalf("SendLinkInfo() = %v, want relayed connection", err)
-	}
-	defer func() { _ = c.Close() }()
-	assertEcho(t, c, "relayed")
-	if n := relay.links.Load(); n != 1 {
-		t.Fatalf("relay received %d links, want 1", n)
-	}
-}
-
-// A connection whose stream cannot be opened on the direct path within
-// p2pOpenStreamTimeout goes over the relay instead: the link reaches the
-// relay once, the direct path carries no stream, and the data follows the
-// link.
-func TestP2pBridgeRelaysWhenDirectStreamCannotOpen(t *testing.T) {
-	mgr, relay := newTestManager(t, echoLink)
-	peer := newP2PPeer(mgr, "pw", "test")
-	// The provider allows no streams: opening one blocks until the timeout.
-	tr, remote := newTestTransport(t, &quic.Config{MaxIdleTimeout: 5 * time.Second, MaxIncomingStreams: -1})
-	peer.install(tr)
-	accepted := make(chan struct{})
-	go func() {
-		if _, err := remote.AcceptStream(context.Background()); err == nil {
-			close(accepted)
-		}
-	}()
-
-	b := &P2pBridge{mgr: mgr, local: &config.LocalServer{Password: "pw"}, peer: peer, secret: true, timeout: time.Second}
-	start := time.Now()
-	c, err := b.SendLinkInfo(0, conn.NewLink("tcp", "127.0.0.1:1", false, false, "", false), nil)
-	if err != nil {
-		t.Fatalf("SendLinkInfo() = %v, want relayed connection", err)
-	}
-	defer func() { _ = c.Close() }()
-	if elapsed := time.Since(start); elapsed > p2pOpenStreamTimeout+time.Second {
-		t.Fatalf("fallback took %s", elapsed)
-	}
-	assertEcho(t, c, "early data")
-	if n := relay.links.Load(); n != 1 {
-		t.Fatalf("relay received %d links, want 1", n)
-	}
-	if peer.active() != nil {
-		t.Fatal("direct path that failed a connection is still in use")
-	}
-	select {
-	case <-accepted:
-		t.Fatal("the direct path delivered a stream")
-	default:
-	}
-}
-
-// A path that breaks silently is caught by the acknowledgement a new
-// connection asks for after p2pIdleProbeAfter without an answer: the
-// connection is relayed, and the path is closed once its checks fail.
-func TestP2pBridgeRelaysOverSilentlyBrokenPath(t *testing.T) {
-	mgr, relay := newTestManager(t, echoLink)
-	peer := newP2PPeer(mgr, "pw", "test")
-	tr, remote, cut := newTestTransportDrop(t, &quic.Config{MaxIdleTimeout: 30 * time.Second})
-	go func() { // the provider: acknowledge what asks for it
-		for {
-			st, err := remote.AcceptStream(context.Background())
-			if err != nil {
-				return
-			}
-			go func() {
-				c := conn.NewConn(conn.NewQuicStreamConn(st, remote))
-				if lk, err := c.GetLinkInfo(); err == nil && lk.Option.NeedAck {
-					_ = conn.WriteACK(c, time.Second)
-				}
-				_ = c.Close()
-			}()
-		}
-	}()
-	peer.install(tr)
-	b := &P2pBridge{mgr: mgr, local: &config.LocalServer{Password: "pw"}, peer: peer, secret: true, timeout: time.Second}
-
-	// A recent answer: the connection goes direct without asking.
-	c, err := b.SendLinkInfo(0, conn.NewLink("tcp", "127.0.0.1:1", false, false, "", false), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Close()
-	if n := relay.links.Load(); n != 0 {
-		t.Fatalf("relay used on a live path")
-	}
-
-	cut.drop.Store(true)
-	tr.lastHeard.Store(time.Now().Add(-2 * p2pIdleProbeAfter).UnixNano())
-	c, err = b.SendLinkInfo(0, conn.NewLink("tcp", "127.0.0.1:1", false, false, "", false), nil)
-	if err != nil {
-		t.Fatalf("SendLinkInfo() = %v, want relayed connection", err)
-	}
-	defer func() { _ = c.Close() }()
-	assertEcho(t, c, "relayed")
-	if n := relay.links.Load(); n != 1 {
-		t.Fatalf("relay received %d links, want 1", n)
-	}
-	if peer.active() != nil {
-		t.Fatal("silently broken path still used for new connections")
-	}
-	select {
-	case <-tr.Done():
-	case <-time.After(time.Duration(p2pCheckAttempts+1) * p2pCheckTimeout):
-		t.Fatal("silently broken path not closed after its checks failed")
-	}
-}
-
-// A path that fails one connection but answers its check stays in use.
-func TestP2PPeerKeepsPathThatPassesCheck(t *testing.T) {
-	mgr, _ := newTestManager(t, echoLink)
-	peer := newP2PPeer(mgr, "pw", "test")
-	tr, remote := newTestTransport(t, &quic.Config{MaxIdleTimeout: 30 * time.Second})
-	go func() {
-		for {
-			st, err := remote.AcceptStream(context.Background())
-			if err != nil {
-				return
-			}
-			go func() {
-				c := conn.NewConn(conn.NewQuicStreamConn(st, remote))
-				if lk, err := c.GetLinkInfo(); err == nil && lk.Option.NeedAck {
-					_ = conn.WriteACK(c, time.Second)
-				}
-				_ = c.Close()
-			}()
-		}
-	}()
-	peer.install(tr)
-	peer.suspect(tr, context.DeadlineExceeded)
-	if peer.active() != nil {
-		t.Fatal("suspect path used")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*p2pCheckTimeout)
-	defer cancel()
-	if peer.waitActive(ctx) != tr {
-		t.Fatal("path that answered its check not used again")
-	}
-	if !tr.Alive() {
-		t.Fatal("path that answered its check was closed")
-	}
-}
+func (stubVisitor) Close() error { return nil }
 
 func assertEcho(t *testing.T, c net.Conn, msg string) {
 	t.Helper()
-	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := c.Write([]byte(msg)); err != nil {
+	if _, err := io.WriteString(c, msg); err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]byte, len(msg))
-	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != msg {
-		t.Fatalf("echo = %q, %v; want %q", buf, err, msg)
+	b := make([]byte, len(msg))
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != msg {
+		t.Fatalf("echo %q, %v", b, err)
 	}
 }
 
-// A p2ps section serves HTTP proxy and SOCKS5 requests on its local port.
-func TestP2psServesHTTPAndSocks5(t *testing.T) {
-	old := DisableP2P
-	DisableP2P = true
-	t.Cleanup(func() { DisableP2P = old })
+func TestMixedServesHTTPAndSocks5(t *testing.T) {
 	hosts := make(chan string, 2)
-	mgr, _ := newTestManager(t, func(lk *conn.Link, c net.Conn) {
-		hosts <- lk.Host
-		br := bufio.NewReader(c)
-		if lk.Host == "web.test:80" {
-			req, err := http.ReadRequest(br)
-			if err != nil {
+	mgr := NewSecretManager(t.Context(), func() {}, config.NewCommonConfig())
+	t.Cleanup(mgr.Close)
+	mgr.coreVisitor = func(_, _ string, _ bool) coreapi.Visitor {
+		return stubVisitor(func(target string, c net.Conn) {
+			hosts <- target
+			br := bufio.NewReader(c)
+			if target == "web.test:80" {
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				_ = req.Body.Close()
+				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
 				return
 			}
-			_ = req.Body.Close()
-			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-			return
-		}
-		_, _ = io.Copy(c, br)
-	})
+			_, _ = io.Copy(c, br)
+		})
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	if err := mgr.StartLocalServer(&config.LocalServer{Type: "p2ps", Port: port, Password: "pw"}); err != nil {
+	if err := mgr.StartLocalServer(&config.LocalServer{Type: config.LocalMixed, ConnMode: config.ConnRelay, Ip: "127.0.0.1", Port: port, Password: "pw"}); err != nil {
 		t.Fatalf("StartLocalServer() = %v", err)
 	}
 	addr := "127.0.0.1:" + strconv.Itoa(port)
@@ -424,7 +115,7 @@ func TestP2psServesHTTPAndSocks5(t *testing.T) {
 	}
 }
 
-func TestP2PLocalAddr(t *testing.T) {
+func TestP2PLocalAddrs(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                "invalid IP",
 		"0.0.0.0":         "invalid IP",
@@ -433,8 +124,269 @@ func TestP2PLocalAddr(t *testing.T) {
 		" 192.168.1.10 ":  "192.168.1.10",
 		"::ffff:10.0.0.1": "10.0.0.1",
 	} {
-		if got := p2pLocalAddr(in).String(); got != want {
-			t.Fatalf("p2pLocalAddr(%q) = %s, want %s", in, got, want)
+		got := "invalid IP"
+		if a := p2pLocalAddrs(in); len(a) == 1 {
+			got = a[0].String()
 		}
+		if got != want {
+			t.Fatalf("p2pLocalAddrs(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// [common] compress is what the visitor asks of its nested streams, and the
+// listener does not compress on its own.
+func TestLocalCompressAsksNestedStream(t *testing.T) {
+	cfg := config.NewCommonConfig()
+	cfg.Client.Cnf.Compress = true
+	asked := make(chan []string, 1)
+	mgr := NewSecretManager(t.Context(), func() {}, cfg)
+	t.Cleanup(mgr.Close)
+	mgr.coreVisitor = func(_, _ string, _ bool) coreapi.Visitor {
+		return compressVisitor{asked}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	if err := mgr.StartLocalServer(&config.LocalServer{Type: config.LocalTCP, ConnMode: config.ConnRelay, Ip: "127.0.0.1", Port: port, Password: "pw", Target: "10.0.0.1:80"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	assertEcho(t, c, "plain bytes")
+	if got := <-asked; !slices.Equal(got, []string{model.CompressSnappy}) {
+		t.Fatalf("asked compression %v", got)
+	}
+}
+
+type compressVisitor struct{ asked chan<- []string }
+
+func (v compressVisitor) OpenLink(_ context.Context, r coreapi.LinkRequest) (net.Conn, error) {
+	v.asked <- r.Compress
+	a, b := net.Pipe()
+	go func() {
+		defer func() { _ = b.Close() }()
+		_, _ = io.Copy(b, b)
+	}()
+	return a, nil
+}
+
+func (compressVisitor) Close() error { return nil }
+
+func mixedProxy(t *testing.T, accounts map[string]string) string {
+	t.Helper()
+	return typedProxy(t, config.LocalMixed, accounts)
+}
+
+func typedProxy(t *testing.T, typ string, accounts map[string]string) string {
+	t.Helper()
+	// A free port is only free until it is bound: another process may take
+	// it in between, so a port found in use is replaced by another.
+	for range 16 {
+		mgr := NewSecretManager(t.Context(), func() {}, config.NewCommonConfig())
+		mgr.coreVisitor = func(_, _ string, _ bool) coreapi.Visitor {
+			return stubVisitor(func(_ string, c net.Conn) {
+				req, err := http.ReadRequest(bufio.NewReader(c))
+				if err != nil {
+					return
+				}
+				_ = req.Body.Close()
+				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			})
+		}
+		port := freePort(t)
+		err := mgr.StartLocalServer(&config.LocalServer{Type: typ, Ip: "127.0.0.1", Port: port, Auth: accounts})
+		if err == nil {
+			t.Cleanup(mgr.Close)
+			return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		}
+		mgr.Close()
+		// the error says "in use" differently per system: bind it to check
+		if l, lerr := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); lerr == nil {
+			_ = l.Close()
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no free port stayed free")
+	return ""
+}
+
+// freePort is a port free when it is asked for; see typedProxy.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// socks5Connect does a SOCKS5 handshake and reports whether it was accepted.
+func socks5Connect(t *testing.T, addr, user, pass string) bool {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	method := byte(0)
+	if user != "" {
+		method = 2
+	}
+	_, _ = c.Write([]byte{5, 1, method})
+	reply := make([]byte, 2)
+	if _, err := io.ReadFull(c, reply); err != nil || reply[1] != method {
+		return false
+	}
+	if user != "" {
+		_, _ = c.Write(append(append(append([]byte{1, byte(len(user))}, user...), byte(len(pass))), pass...))
+		if _, err := io.ReadFull(c, reply); err != nil || reply[1] != 0 {
+			return false
+		}
+	}
+	_, _ = c.Write([]byte{5, 1, 0, 3, 8, 'w', 'e', 'b', '.', 't', 'e', 's', 't', 0, 80})
+	head := make([]byte, 2)
+	_, err = io.ReadFull(c, head)
+	return err == nil && head[1] == 0
+}
+
+// httpStatus sends a proxy request with the given Basic credentials.
+func httpStatus(t *testing.T, addr, user, pass string) int {
+	t.Helper()
+	proxy, _ := url.Parse("http://" + addr)
+	if user != "" {
+		proxy.User = url.UserPassword(user, pass)
+	}
+	c := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}}
+	defer c.CloseIdleConnections()
+	resp, err := c.Get("http://web.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode
+}
+
+func TestMixedAccounts(t *testing.T) {
+	addr := mixedProxy(t, map[string]string{"a": "1", "b": "2"})
+	for _, tc := range []struct {
+		user, pass string
+		ok         bool
+	}{{"a", "1", true}, {"b", "2", true}, {"a", "2", false}, {"c", "1", false}, {"", "", false}} {
+		if got := socks5Connect(t, addr, tc.user, tc.pass); got != tc.ok {
+			t.Errorf("socks5 %q: %v", tc.user, got)
+		}
+		if got := httpStatus(t, addr, tc.user, tc.pass) == http.StatusOK; got != tc.ok {
+			t.Errorf("http %q: %v", tc.user, got)
+		}
+	}
+	open := mixedProxy(t, nil)
+	if !socks5Connect(t, open, "", "") || httpStatus(t, open, "", "") != http.StatusOK {
+		t.Error("a listener without accounts refused a visitor")
+	}
+}
+
+// socks5 and http serve one protocol of the mixed listener, with its accounts.
+func TestSingleProtocolListeners(t *testing.T) {
+	acc := map[string]string{"a": "1"}
+	socks := typedProxy(t, config.LocalSOCKS5, acc)
+	if !socks5Connect(t, socks, "a", "1") || socks5Connect(t, socks, "a", "2") {
+		t.Error("socks5 listener accounts")
+	}
+	if c, err := net.DialTimeout("tcp", socks, 3*time.Second); err == nil {
+		defer func() { _ = c.Close() }()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = io.WriteString(c, "GET http://web.test/ HTTP/1.1\r\nHost: web.test\r\n\r\n")
+		if n, _ := io.Copy(io.Discard, c); n != 0 {
+			t.Error("socks5 listener answered an HTTP proxy request")
+		}
+	}
+	web := typedProxy(t, config.LocalHTTP, acc)
+	if httpStatus(t, web, "a", "1") != http.StatusOK {
+		t.Error("http listener refused a valid account")
+	}
+	if httpStatus(t, web, "a", "2") == http.StatusOK {
+		t.Error("http listener accepted a wrong password")
+	}
+	if socks5Connect(t, web, "a", "1") {
+		t.Error("http listener served SOCKS5")
+	}
+}
+
+// A port held by another process is retried until it frees, the client stays
+// up meanwhile; without reconnecting the conflict is the error.
+func TestLocalServerBindRetry(t *testing.T) {
+	old := bindRetry
+	bindRetry = 20 * time.Millisecond
+	t.Cleanup(func() { bindRetry = old })
+	// A mixed listener binds TCP and UDP on its port: hold both, so that a
+	// test running at the same time cannot hold the UDP half while the TCP
+	// one is released below.
+	var held net.Listener
+	var heldUDP net.PacketConn
+	for range 32 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc, err := net.ListenPacket("udp", l.Addr().String())
+		if err == nil {
+			held, heldUDP = l, pc
+			break
+		}
+		_ = l.Close()
+	}
+	if held == nil {
+		t.Fatal("no port free for TCP and UDP")
+	}
+	port := held.Addr().(*net.TCPAddr).Port
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	l := &config.LocalServer{Type: config.LocalMixed, ConnMode: config.ConnRelay, Ip: "127.0.0.1", Port: port, Password: "pw"}
+	stub := func(_, _ string, _ bool) coreapi.Visitor { return stubVisitor(func(string, net.Conn) {}) }
+
+	cfg := config.NewCommonConfig()
+	cfg.AutoReconnection = false
+	once := NewSecretManager(t.Context(), func() {}, cfg)
+	once.coreVisitor = stub
+	if err := once.StartLocalServer(l); err == nil {
+		t.Fatal("bind conflict without reconnecting accepted")
+	}
+	once.Close()
+
+	cfg = config.NewCommonConfig()
+	cfg.AutoReconnection = true
+	mgr := NewSecretManager(t.Context(), func() {}, cfg)
+	mgr.coreVisitor = stub
+	t.Cleanup(mgr.Close)
+	if err := mgr.StartLocalServer(l); err != nil {
+		t.Fatalf("StartLocalServer() = %v, want retry", err)
+	}
+	_ = held.Close()
+	_ = heldUDP.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		c, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("port not opened after it freed: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mgr.Close()
+	if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+		_ = c.Close()
+		t.Fatal("port still open after Close")
 	}
 }

@@ -1,703 +1,214 @@
 package client
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log"
-	"math/rand"
-	"net"
-	"net/netip"
-	"os"
 	"strings"
 	"time"
 
-	"github.com/djylb/netx"
-	"github.com/djylb/netx/proxydial"
-	"github.com/djylb/netx/tlsconn"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/slogx"
+
+	"github.com/djylb/nps/bridge/legacy"
+	"github.com/djylb/nps/lib/clock"
 	"github.com/djylb/nps/lib/config"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/logs"
-	"github.com/djylb/nps/lib/version"
-	"github.com/quic-go/quic-go"
-	"github.com/xtaci/kcp-go/v5"
+	"github.com/djylb/nps/lib/installid"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/netaddr"
+	"github.com/djylb/timeshim"
 )
 
-const MaxPad = 64
-
-var Ver = version.GetLatestIndex()
-var SkipTLSVerify = false
-var DisableP2P = false
 var AutoReconnect = true
 var LocalIPForward = false
 
-var QuicConfig = &quic.Config{
-	KeepAlivePeriod:    10 * time.Second,
-	MaxIdleTimeout:     30 * time.Second,
-	MaxIncomingStreams: 100000,
-}
-
-func init() {
-	//rand.Seed(time.Now().UnixNano())
-	crypt.InitTls(tls.Certificate{})
-}
-
-func GetTaskStatus(server string, vKey string, tp string, proxyUrl string, localIP string) {
-	c, uuid, err := NewConn(tp, vKey, server, proxyUrl, localIP)
-	if err != nil {
-		log.Fatalf("Failed to connect: %v", err)
-	}
-	//defer c.Close()
-	err = SendType(c, common.WorkConfig, uuid)
-	if err != nil {
-		log.Fatalf("Failed to send type: %v", err)
-	}
-	if _, err := c.BufferWrite([]byte(common.WorkStatus)); err != nil {
-		log.Fatalf("Failed to write WorkStatus: %v", err)
-	}
-	if _, err := c.Write([]byte(crypt.Blake2b(vKey))); err != nil {
-		log.Fatalf("Failed to write auth key: %v", err)
-	}
-	var isPub bool
-	_ = binary.Read(c, binary.LittleEndian, &isPub)
-	length, err := c.GetLen()
-	//log.Println(length)
-	if err != nil {
-		log.Fatalf("Failed to read length: %v", err)
-	}
-	data, err := c.GetShortContent(length)
-	//log.Println(string(data))
-	if err != nil {
-		log.Fatalf("Failed to read content: %v", err)
-	}
-	parts := strings.Split(string(data), common.ConnDataSeq)
-	if len(parts) > 0 && parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	fmt.Println("===== Active Tunnels/Hosts =====")
-	fmt.Printf("Total active: %d\n", len(parts))
-	for i, name := range parts {
-		display := name
-		if display == "" {
-			display = "(no remark)"
-		}
-		fmt.Printf("  %d. %s\n", i+1, display)
-	}
-	os.Exit(0)
-}
-
-func RegisterLocalIp(server string, vKey string, tp string, proxyUrl string, localIP string, hour int) {
-	c, uuid, err := NewConn(tp, vKey, server, proxyUrl, localIP)
-	if err != nil {
-		log.Fatalln(err)
-	}
-	//defer c.Close()
-	err = SendType(c, common.WorkRegister, uuid)
-	if err != nil {
-		log.Fatalln(err)
-	}
-	if err := binary.Write(c, binary.LittleEndian, int32(hour)); err != nil {
-		log.Fatalln(err)
-	}
-	log.Printf("Successful ip registration for local public network, the validity period is %d hours.", hour)
-	os.Exit(0)
-}
-
 var errAdd = errors.New("the server returned an error, which port or host may have been occupied or not allowed to open")
 
-func StartFromFile(pCtx context.Context, pCancel context.CancelFunc, path string) {
+// errSessionEnded is returned once the connection to the server ended and
+// reconnecting is turned off.
+var errSessionEnded = errors.New("the connection to the server ended and auto reconnection is off")
+
+// StartFromFile runs the client configured in path until pCtx ends, and then
+// returns nil. It returns an error when the config cannot be loaded or when
+// the session ended and reconnecting is turned off.
+func StartFromFile(pCtx context.Context, path string) error {
 	cnf, err := config.NewConfig(path)
-	if err != nil || cnf.CommonConfig == nil {
-		logs.Error("Config file %s loading error %v", path, err)
-		os.Exit(1)
+	if err == nil && cnf.CommonConfig == nil {
+		err = errors.New("no common section")
 	}
-	logs.Info("Loading configuration file %s successfully", path)
+	if err != nil {
+		return fmt.Errorf("config file %s: %w", path, err)
+	}
+	log.Info("config loaded", "file", path)
 
-	common.SetCustomDNS(cnf.CommonConfig.DnsServer)
+	netaddr.SetCustomDNS(cnf.CommonConfig.DnsServer)
+	if cnf.CommonConfig.InstallID != "" {
+		installid.Configure(cnf.CommonConfig.InstallID)
+	}
 
-	logs.Info("the version of client is %s, the core version of client is %s", version.VERSION, version.GetLatest())
-
-	common.SetNtpServer(cnf.CommonConfig.NtpServer)
+	clock.SetNtpServer(cnf.CommonConfig.NtpServer)
+	SetUpdateMirrors(cnf.CommonConfig.UpdateMirrors)
 	if cnf.CommonConfig.NtpInterval > 0 {
-		common.SetNtpInterval(time.Duration(cnf.CommonConfig.NtpInterval) * time.Minute)
+		clock.SetNtpInterval(time.Duration(cnf.CommonConfig.NtpInterval) * time.Minute)
 	}
-	common.SyncTime()
+	clock.Sync()
 
-	var uuid string
+	// The key the server issued for a public key, kept across runs.
+	var issued string
 
+	pacing := NewReconnect()
+	ctx := WithReconnect(pCtx, pacing)
 	first := true
 	for {
 		select {
 		case <-pCtx.Done():
-			return
+			return nil
 		default:
 		}
 		if !first && (!cnf.CommonConfig.AutoReconnection || !AutoReconnect) {
-			pCancel()
-			os.Exit(1)
-			return
+			return errSessionEnded
 		}
 		if !first {
-			logs.Info("Reconnecting...")
-			time.Sleep(time.Second * 5)
+			d := pacing.Delay()
+			log.Info("reconnecting", "server", cnf.CommonConfig.Server, "retry_in_ms", d.Milliseconds())
+			if timeshim.Sleep(pCtx, pacing.clock, d) != nil {
+				return nil
+			}
 		}
 		first = false
 
-		if cnf.CommonConfig.TlsEnable {
-			cnf.CommonConfig.Tp = "tls"
-		}
-
-		if len(cnf.LocalServer) > 0 {
-			p2pm := NewP2PManager(pCtx, pCancel, cnf.CommonConfig)
-			//create local server secret or p2p
-			for _, v := range cnf.LocalServer {
-				vv := v
-				go func(local *config.LocalServer) { _ = p2pm.StartLocalServer(local) }(vv)
-			}
-			return
-		}
-
-		c, cid, err := NewConn(cnf.CommonConfig.Tp, cnf.CommonConfig.VKey, cnf.CommonConfig.Server, cnf.CommonConfig.ProxyUrl, cnf.CommonConfig.LocalIP)
+		issued, err = RunConfigOnce(ctx, cnf, issued)
 		if err != nil {
-			logs.Error("Failed to connect: %v", err)
-			continue
+			log.Warn("session ended", "server", cnf.CommonConfig.Server, "err", err)
 		}
-		if uuid == "" {
-			uuid = cid
-		}
-		err = SendType(c, common.WorkConfig, uuid)
-		if err != nil {
-			logs.Error("Failed to send type: %v", err)
-			_ = c.Close()
-			continue
-		}
-
-		var isPub bool
-		_ = binary.Read(c, binary.LittleEndian, &isPub)
-
-		// get tmp password
-		var b []byte
-		vkey := cnf.CommonConfig.VKey
-		if isPub {
-			// send global configuration to server and get status of config setting
-			if _, err := c.SendInfo(cnf.CommonConfig.Client, common.FlagNewConf); err != nil {
-				logs.Error("%v", err)
-				_ = c.Close()
-				continue
-			}
-			if !c.GetAddStatus() {
-				logs.Error("the web_user may have been occupied!")
-				_ = c.Close()
-				continue
-			}
-
-			if b, err = c.GetShortContent(16); err != nil {
-				logs.Error("%v", err)
-				_ = c.Close()
-				continue
-			}
-			vkey = string(b)
-		}
-
-		//if err := ioutil.WriteFile(filepath.Join(common.GetTmpPath(), "npc_vkey.txt"), []byte(vkey), 0600); err != nil {
-		//	logs.Debug("Failed to write vkey file: %v", err)
-		//	c.Close()
-		//	continue
-		//}
-
-		//send hosts to server
-		for _, v := range cnf.Hosts {
-			if _, err := c.SendInfo(v, common.FlagNewHost); err != nil {
-				logs.Error("%v", err)
-				continue
-			}
-			if !c.GetAddStatus() {
-				logs.Error("%v %s", errAdd, v.Host)
-				continue
-			}
-		}
-
-		ctx, cancel := context.WithCancel(pCtx)
-		fsm := NewFileServerManager(ctx)
-
-		//send  task to server
-		for _, v := range cnf.Tasks {
-			if _, err := c.SendInfo(v, common.FlagNewTask); err != nil {
-				logs.Error("%v", err)
-				continue
-			}
-			if !readTaskAddStatus(c, v) {
-				logs.Error("%v %s %s", errAdd, v.Ports, v.Remark)
-				continue
-			}
-			if v.Mode == "file" {
-				//start local file server
-				go fsm.StartFileServer(v, vkey)
-			}
-		}
-		_ = c.Close()
-		if cnf.CommonConfig.Client.WebUserName == "" || cnf.CommonConfig.Client.WebPassword == "" {
-			logs.Info("web access login username:user password:%s", vkey)
-		} else {
-			logs.Info("web access login username:%s password:%s", cnf.CommonConfig.Client.WebUserName, cnf.CommonConfig.Client.WebPassword)
-		}
-
-		NewRPClient(cnf.CommonConfig.Server, vkey, cnf.CommonConfig.Tp, cnf.CommonConfig.ProxyUrl, cnf.CommonConfig.LocalIP, uuid, cnf, cnf.CommonConfig.DisconnectTime, fsm).Start(ctx)
-		fsm.CloseAll()
-		cancel()
 	}
 }
 
-// readTaskAddStatus reads the add statuses the server reports for a FlagNewTask:
-// one per port the task expands to, or a single failure. It stops at the first
-// failure, after which the server closes the connection.
-func readTaskAddStatus(c *conn.Conn, t *file.Tunnel) bool {
-	n := 1
-	if ports, _, ok := file.ConfigTaskPorts(t); ok {
-		n = len(ports)
+// RunConfigOnce runs cnf until the session closes or ctx ends and returns the
+// issued key to pass to the next run, for a public key once the server gave one. Local servers run until ctx ends or one
+// of them fails to start.
+func RunConfigOnce(ctx context.Context, cnf *config.Config, issued string) (string, error) {
+	if len(cnf.LocalServer) > 0 {
+		return issued, runLocalServers(ctx, cnf)
 	}
-	for i := 0; i < n; i++ {
-		if !c.GetAddStatus() {
-			return false
-		}
-	}
-	return true
+	return runCoreConfig(ctx, cnf, issued)
 }
 
-func VerifyState(state tls.ConnectionState, host string) (fingerprint []byte, verified bool) {
-	if len(state.PeerCertificates) == 0 {
-		return nil, false
-	}
-	leaf := state.PeerCertificates[0]
-	inter := x509.NewCertPool()
-	for _, cert := range state.PeerCertificates[1:] {
-		inter.AddCert(cert)
-	}
-	roots, _ := x509.SystemCertPool()
-	opts := x509.VerifyOptions{
-		DNSName:       host,
-		Roots:         roots,
-		Intermediates: inter,
-	}
-	if _, err := leaf.Verify(opts); err != nil {
-		verified = false
+// logWebAccess logs the web login of the client cnf describes, whose key is
+// vkey.
+func logWebAccess(cnf *config.Config, vkey string) {
+	if cnf.CommonConfig.Client.WebUserName == "" || cnf.CommonConfig.Client.WebPassword == "" {
+		log.Info("web access login", "user", "user", "password", slogx.Redacted(vkey))
 	} else {
-		verified = true
+		log.Info("web access login", "user", cnf.CommonConfig.Client.WebUserName, "password", slogx.Redacted(cnf.CommonConfig.Client.WebPassword))
 	}
-	sum := tlsconn.Fingerprint(leaf.Raw)
-	return sum[:], verified
 }
 
-func VerifyTLS(connection net.Conn, host string) (fingerprint []byte, verified bool) {
-	var tlsConn *tls.Conn
-	if tc, ok := connection.(*conn.TlsConn); ok {
-		tlsConn = tc.Conn
-	} else if std, ok := connection.(*tls.Conn); ok {
-		tlsConn = std
-	} else {
-		return nil, false
-	}
-	if err := tlsConn.Handshake(); err != nil {
-		return nil, false
-	}
-	return VerifyState(tlsConn.ConnectionState(), host)
-}
-
-func EnsurePort(server string, tp string) string {
-	_, port, err := net.SplitHostPort(server)
-	if err == nil && port != "" {
-		return server
-	}
-	if p, ok := common.DefaultPort[tp]; ok {
-		return net.JoinHostPort(server, p)
-	}
-	return server
-}
-
-// NewConn Create a new connection with the server and verify it
-func NewConn(tp string, vkey string, server string, proxyUrl string, localIP string) (*conn.Conn, string, error) {
-	c, uuid, _, err := dialServer(tp, vkey, server, proxyUrl, localIP)
-	return c, uuid, err
-}
-
-// serverInfo is what a verified bridge connection tells about the server.
-type serverInfo struct {
-	// fingerprint is the SHA-256 of the bridge certificate, sent encrypted
-	// with the vkey during the handshake; nil before protocol 0.28.0.
-	fingerprint []byte
-	// ip is the server address the connection reached, empty when it went
-	// through a proxy (proxy_url, or a WebSocket bridge that may sit behind
-	// a reverse proxy or CDN).
-	ip string
-}
-
-// dialServer is NewConn returning the server information as well.
-func dialServer(tp string, vkey string, server string, proxyUrl string, localIP string) (*conn.Conn, string, serverInfo, error) {
-	var info serverInfo
-	//logs.Debug("NewConn: %s %s %s %s %s", tp, vkey, server, connType, proxyUrl)
-	var err error
-	var connection net.Conn
-	var sess *kcp.UDPSession
-	var path string
-	var isTls = false
-	var tlsVerify = false
-	var tlsFp []byte
-
-	timeout := time.Second * 10
-	alpn := "nps"
-	server, path = common.SplitServerAndPath(server)
-	if path == "" {
-		path = "/ws"
-	} else {
-		alpn = strings.TrimSpace(strings.TrimPrefix(path, "/"))
-	}
-	addr, host, sni := common.SplitAddrAndHost(server)
-	server = EnsurePort(addr, tp)
-
-	if HasFailed {
-		if s, e := common.GetFastAddr(server, tp); e == nil {
-			server = s
-			//logs.Debug("Fast Server: %s", server)
-		} else {
-			logs.Debug("Server: %s Path: %s Error: %v", server, path, e)
-		}
-	}
-
-	switch tp {
-	case "tcp":
-		connection, err = GetProxyConn(proxyUrl, server, timeout, localIP)
-	case "tls":
-		isTls = true
-		conf := &tls.Config{
-			InsecureSkipVerify: true,
-			ServerName:         sni,
-		}
-		rawConn, err := GetProxyConn(proxyUrl, server, timeout, localIP)
-		if err != nil {
-			return nil, "", serverInfo{}, err
-		}
-		connection, err = conn.NewTlsConn(rawConn, timeout, conf)
-		if err != nil {
-			_ = rawConn.Close()
-			return nil, "", serverInfo{}, err
-		}
-		tlsFp, tlsVerify = VerifyTLS(connection, sni)
-	case "ws":
-		rawConn, err := GetProxyConn(proxyUrl, server, timeout, localIP)
-		if err != nil {
-			return nil, "", serverInfo{}, err
-		}
-		urlStr := "ws://" + server + path
-		//logs.Debug("URL: %s", urlStr)
-		wsConn, resp, err := conn.DialWS(rawConn, urlStr, host, timeout)
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		if err != nil {
-			_ = rawConn.Close()
-			return nil, "", serverInfo{}, err
-		}
-		connection = conn.NewWsConn(wsConn)
-	case "wss":
-		isTls = true
-		urlStr := "wss://" + server + path
-		//logs.Debug("URL: %s Host: %s SNI: %s", urlStr, host, sni)
-		rawConn, err := GetProxyConn(proxyUrl, server, timeout, localIP)
-		if err != nil {
-			return nil, "", serverInfo{}, err
-		}
-		wsConn, resp, err := conn.DialWSS(rawConn, urlStr, host, sni, timeout)
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-		if err != nil {
-			_ = rawConn.Close()
-			return nil, "", serverInfo{}, err
-		}
-		if underlying := wsConn.NetConn(); underlying != nil {
-			tlsFp, tlsVerify = VerifyTLS(underlying, sni)
-		}
-		connection = conn.NewWsConn(wsConn)
-	case "quic":
-		isTls = true
-		tlsCfg := &tls.Config{
-			InsecureSkipVerify: true,
-			ServerName:         sni,
-			NextProtos:         []string{alpn},
-		}
-		ctx := context.Background()
-		sess, err := conn.DialQuicWithLocalIP(ctx, server, tlsCfg, QuicConfig, localIP)
-		if err != nil {
-			return nil, "", serverInfo{}, fmt.Errorf("quic dial error: %w", err)
-		}
-		state := sess.ConnectionState().TLS
-		tlsFp, tlsVerify = VerifyState(state, sni)
-		stream, err := sess.OpenStreamSync(ctx)
-		if err != nil {
-			_ = sess.CloseWithError(0, "")
-			return nil, "", serverInfo{}, fmt.Errorf("quic open stream error: %w", err)
-		}
-		connection = conn.NewQuicAutoCloseConn(stream, sess)
-	default:
-		sess, err = conn.DialKCPWithLocalIP(server, localIP)
-		if err == nil {
-			connection = sess
-		}
-	}
-
-	if connection == nil {
-		return nil, "", serverInfo{}, fmt.Errorf("newConn: unexpected nil connection for tp=%q server=%q", tp, server)
-	}
-
-	if err != nil {
-		_ = connection.Close()
-		return nil, "", serverInfo{}, err
-	}
-
-	//logs.Debug("SetDeadline")
-	_ = connection.SetDeadline(time.Now().Add(timeout))
-	defer func() { _ = connection.SetDeadline(time.Time{}) }()
-
-	c := conn.NewConn(connection)
-	if c == nil {
-		_ = connection.Close()
-		return nil, "", serverInfo{}, fmt.Errorf("conn.NewConn returned nil (tp=%q server=%q)", tp, server)
-	}
-	if _, err := c.BufferWrite([]byte(common.ConnTest)); err != nil {
-		_ = c.Close()
-		return nil, "", serverInfo{}, err
-	}
-	minVerBytes := []byte(version.GetVersion(Ver))
-	if err := c.WriteLenContent(minVerBytes); err != nil {
-		_ = c.Close()
-		return nil, "", serverInfo{}, err
-	}
-	vs := []byte(version.VERSION)
-	padLen := rand.Intn(MaxPad)
-	if padLen > 0 {
-		vs = append(vs, make([]byte, padLen)...)
-	}
-	if err := c.WriteLenContent(vs); err != nil {
-		_ = c.Close()
-		return nil, "", serverInfo{}, err
-	}
-	var uuid string
-	if Ver == 0 {
-		// 0.26.0
-		b, err := c.GetShortContent(32)
-		if err != nil {
-			logs.Error("%v", err)
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		if crypt.Md5(version.GetVersion(Ver)) != string(b) {
-			logs.Warn("The client does not match the server version. The current core version of the client is %s", version.GetVersion(Ver))
-			//_ = c.Close()
-			//return nil, err
-		}
-		if _, err := c.BufferWrite([]byte(crypt.Md5(vkey))); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		if s, err := c.ReadFlag(); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		} else if s == common.VerifyErr {
-			_ = c.Close()
-			return nil, "", serverInfo{}, fmt.Errorf("validation key %s incorrect", vkey)
-		}
-	} else {
-		// 0.27.0
-		ts := common.TimeNow().Unix() - int64(rand.Intn(6))
-		if _, err := c.BufferWrite(common.TimestampToBytes(ts)); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		if _, err := c.BufferWrite([]byte(crypt.Blake2b(vkey))); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		var infoBuf []byte
-		if Ver < 3 {
-			// 0.27.0 0.28.0
-			var err error
-			infoBuf, err = crypt.EncryptBytes(common.EncodeIP(common.GetOutboundIP()), vkey)
-			if err != nil {
-				_ = c.Close()
-				return nil, "", serverInfo{}, err
-			}
-		} else {
-			// 0.29.0
-			ipPart := common.EncodeIP(common.GetOutboundIP()) // 17bit
-			tpBytes := []byte(tp)
-			tpLen := len(tpBytes)
-			if tpLen > 32 {
-				_ = c.Close()
-				return nil, "", serverInfo{}, fmt.Errorf("tp too long: %d bytes (max %d)", tpLen, 32)
-			}
-			length := byte(tpLen)
-			// IP(17 bit) + len(1 bit) + tpBytes
-			buf := make([]byte, 0, len(ipPart)+1+len(tpBytes))
-			buf = append(buf, ipPart...)
-			buf = append(buf, length)
-			buf = append(buf, tpBytes...)
-			var err error
-			infoBuf, err = crypt.EncryptBytes(buf, vkey)
-			if err != nil {
-				_ = c.Close()
-				return nil, "", serverInfo{}, err
-			}
-		}
-		if err := c.WriteLenContent(infoBuf); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		randBuf, err := common.RandomBytes(1000)
-		if err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		if err := c.WriteLenContent(randBuf); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		hmacBuf := crypt.ComputeHMAC(vkey, ts, minVerBytes, vs, infoBuf, randBuf)
-		if _, err := c.BufferWrite(hmacBuf); err != nil {
-			_ = c.Close()
-			return nil, "", serverInfo{}, err
-		}
-		b, err := c.GetShortContent(32)
-		if err != nil {
-			logs.Error("error reading server response: %v", err)
-			_ = c.Close()
-			return nil, "", serverInfo{}, fmt.Errorf("validation key %s incorrect", vkey)
-		}
-		if !bytes.Equal(b, crypt.ComputeHMAC(vkey, ts, hmacBuf, []byte(version.GetVersion(Ver)))) {
-			logs.Warn("The client does not match the server version. The current core version of the client is %s", version.GetVersion(Ver))
-			_ = c.Close()
-			return nil, "", serverInfo{}, fmt.Errorf("the client does not match the server version %s", version.GetVersion(Ver))
-		}
-		if Ver > 1 {
-			fpBuf, err := c.GetShortLenContent()
-			if err != nil {
-				_ = c.Close()
-				return nil, "", serverInfo{}, err
-			}
-			fpDec, err := crypt.DecryptBytes(fpBuf, vkey)
-			if err != nil {
-				_ = c.Close()
-				return nil, "", serverInfo{}, err
-			}
-			if !SkipTLSVerify && isTls && !tlsVerify && !bytes.Equal(fpDec, tlsFp) {
-				logs.Warn("Certificate verification failed. To skip verification, please set -skip_verify=true")
-				_ = c.Close()
-				return nil, "", serverInfo{}, errors.New("validation cert incorrect")
-			}
-			crypt.AddTrustedCert(vkey, fpDec)
-			info.fingerprint = fpDec
-			if Ver > 3 {
-				// v0.30.0
-				if Ver > 5 {
-					// v0.32.0
-					uuidBuf, err := c.GetShortLenContent()
-					if err != nil {
-						_ = c.Close()
-						return nil, "", serverInfo{}, err
-					}
-					uuid = string(uuidBuf)
-				}
-				_, err := c.GetShortLenContent()
-				if err != nil {
-					_ = c.Close()
-					return nil, "", serverInfo{}, err
-				}
-			}
-		}
-	}
-	if proxyUrl == "" && tp != common.ConnWS && tp != common.ConnWSS {
-		if ap, perr := netip.ParseAddrPort(connection.RemoteAddr().String()); perr == nil {
-			info.ip = ap.Addr().Unmap().String()
-		}
-	}
-	//_, err = SendType(c, connType, uuid)
-	return c, uuid, info, err
-}
-
-func SendType(c *conn.Conn, connType, uuid string) error {
-	if c == nil {
-		return fmt.Errorf("sendType: nil conn (connType=%s uuid=%s)", connType, uuid)
-	}
-	if _, err := c.BufferWrite([]byte(connType)); err != nil {
-		_ = c.Close()
+func runLocalServers(ctx context.Context, cnf *config.Config) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mgr := NewSecretManager(ctx, cancel, cnf.CommonConfig)
+	defer mgr.Close()
+	if err := mgr.UseCore(); err != nil {
 		return err
 	}
-	if Ver > 3 {
-		// v0.30.0
-		if Ver > 5 {
-			// v0.32.0
-			if err := c.WriteLenContent([]byte(uuid)); err != nil {
-				_ = c.Close()
-				return err
-			}
-		}
-		randByte, err := common.RandomBytes(1000)
-		if err != nil {
-			_ = c.Close()
-			return err
-		}
-		if err := c.WriteLenContent(randByte); err != nil {
-			_ = c.Close()
+	for _, l := range cnf.LocalServer {
+		if err := mgr.StartLocalServer(l); err != nil {
 			return err
 		}
 	}
-	if err := c.FlushBuf(); err != nil {
-		_ = c.Close()
-		return err
-	}
-	c.SetAlive()
+	<-ctx.Done()
 	return nil
 }
 
-// GetProxyConn dials server directly, through proxyUrl, or through the proxy
-// configured in ALL_PROXY and NO_PROXY. proxyUrl may use the http, https,
-// socks5, socks5h, socks4 and socks4a schemes, or be a bare host:port, which
-// is taken as an http proxy. The whole dial, including any proxy handshake,
-// is bounded by timeout.
-func GetProxyConn(proxyUrl, server string, timeout time.Duration, localIP string) (net.Conn, error) {
-	forward := &net.Dialer{Timeout: timeout, LocalAddr: common.BuildTCPBindAddr(localIP)}
-	var d netx.ContextDialer
-	if proxyUrl == "" {
-		var err error
-		if d, err = proxydial.FromEnvironment(forward, nil); err != nil {
-			return nil, err
-		}
-	} else {
-		u, err := proxydial.ParseURL(proxyUrl)
-		if err != nil {
-			return nil, err
-		}
-		if d, err = proxydial.FromURL(u, forward, nil); err != nil {
-			return nil, err
-		}
-	}
-	ctx := context.Background()
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	return d.DialContext(ctx, "tcp", server)
+// configExchangeTimeout bounds a whole config exchange; the server handles
+// the entries one at a time, so it grows with their number.
+func configExchangeTimeout(cnf *config.Config) time.Duration {
+	return 30*time.Second + time.Duration(len(cnf.Hosts)+len(cnf.Tasks))*5*time.Second
 }
 
-// get a basic auth string
-//func getBasicAuth(username, password string) string {
-//	auth := username + ":" + password
-//	return base64.StdEncoding.EncodeToString([]byte(auth))
-//}
+// exchangeConfig sends the configuration on c, finished by deadline, and
+// returns the vkey to run with. A refused host or task is logged and skipped;
+// any error means the connection is unusable and the client must reconnect.
+func exchangeConfig(c *conn.Conn, cnf *config.Config, deadline time.Time) (string, error) {
+	if err := c.SetDeadline(deadline); err != nil {
+		return "", err
+	}
+	var isPub bool
+	if err := binary.Read(c, binary.LittleEndian, &isPub); err != nil {
+		return "", err
+	}
+
+	// get tmp password
+	vkey := cnf.CommonConfig.VKey
+	if isPub {
+		// send global configuration to server and get status of config setting
+		if err := legacy.WriteClient(c, cnf.CommonConfig.Client); err != nil {
+			return "", err
+		}
+		ok, err := legacy.ReadStatus(c)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", errors.New("the web_user may have been occupied")
+		}
+		b, err := legacy.ReadExact(c, 16)
+		if err != nil {
+			return "", err
+		}
+		vkey = string(b)
+	}
+
+	var accepted []string // the routes the server took
+	//send hosts to server
+	for _, v := range cnf.Hosts {
+		if err := legacy.WriteHost(c, v); err != nil {
+			return "", err
+		}
+		ok, err := legacy.ReadStatus(c)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			log.Info("server refused host", "domain", v.Host, "err", errAdd)
+			continue
+		}
+		accepted = append(accepted, v.Host)
+	}
+
+	//send task to server
+	for _, v := range cnf.Tasks {
+		if err := legacy.WriteTask(c, v); err != nil {
+			return "", err
+		}
+		ok, err := readTaskAddStatus(c, v)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			log.Info("server refused tunnel", "mode", v.Mode, "ports", v.Ports, "remark", v.Remark, "err", errAdd)
+			continue
+		}
+		accepted = append(accepted, v.Mode+":"+v.Ports)
+	}
+	log.Info("server accepted config", "server", cnf.CommonConfig.Server, "count", len(accepted), "routes", strings.Join(accepted, ","))
+	return vkey, nil
+}
+
+// readTaskAddStatus reads the add statuses the server reports for a FlagNewTask:
+// one per port the task expands to, ending at the first failure.
+func readTaskAddStatus(c *conn.Conn, t *model.Tunnel) (bool, error) {
+	n := 1
+	if ports, _, ok := model.ConfigTaskPorts(t); ok {
+		n = len(ports)
+	}
+	for i := 0; i < n; i++ {
+		ok, err := legacy.ReadStatus(c)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}

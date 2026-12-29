@@ -7,7 +7,7 @@ export DIST_DIR="${DIST_DIR:-$root_dir/dist/npc-download}"
 export RELEASE_DIR="${RELEASE_DIR:-$DIST_DIR/release}"
 case "$RELEASE_DIR" in /*) ;; *) RELEASE_DIR="$root_dir/$RELEASE_DIR" ;; esac
 export RELEASE_DIR
-bash "$root_dir/build.sh" client
+bash "$root_dir/scripts/build.sh" client
 cp "$root_dir/install-npc.sh" "$RELEASE_DIR/install-npc.sh"
 cp "$root_dir/uninstall-npc.sh" "$RELEASE_DIR/uninstall-npc.sh"
 for archive in "$RELEASE_DIR"/*_client.tar.gz; do

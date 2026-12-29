@@ -60,7 +60,7 @@ func TestCityUpdateIntegrityAndNoRedownload(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := &httpClient{verified: srv.Client()}
+	c := srv.Client()
 	first, err := updateCityData(c, ipPath, srv.URL, srv.URL)
 	if err != nil || len(first.Updated) != 2 {
 		t.Fatalf("first update: %+v %v", first, err)

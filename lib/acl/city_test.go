@@ -10,10 +10,10 @@ import (
 )
 
 func TestCitySourceMixedRules(t *testing.T) {
-	oldIP, oldSite := GeoFiles()
-	t.Cleanup(func() { SetGeoData(oldIP, oldSite) })
+	oldIP, oldSite, oldASN := GeoFiles()
+	t.Cleanup(func() { SetGeoData(oldIP, oldSite, oldASN) })
 	path := filepath.Join(t.TempDir(), "geoip.dat")
-	SetGeoData(path, "")
+	SetGeoData(path, "", "")
 	writeCityFixture(t, filepath.Join(filepath.Dir(path), "ip2region_v4.xdb"), "8.1.1.1")
 	writeCityFixture(t, filepath.Join(filepath.Dir(path), "ip2region_v6.xdb"), "2001:db8::1")
 	const city = "geocity:CN|浙江省|杭州市"
@@ -22,7 +22,7 @@ func TestCitySourceMixedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, priority := range []int{DenyFirst, AllowFirst} {
-		policy, err := CompileSource(ScopeUser, priority, []string{"8.1.1.0/24"}, white)
+		policy, err := CompileSource(ScopeUser, priority, []string{"8.1.1.0/24"}, white, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,8 +38,8 @@ func TestCitySourceMixedRules(t *testing.T) {
 			}
 		}
 	}
-	SetGeoData(filepath.Join(t.TempDir(), "geoip.dat"), "")
-	black, err := CompileSource(ScopeUser, DenyFirst, []string{city}, nil)
+	SetGeoData(filepath.Join(t.TempDir(), "geoip.dat"), "", "")
+	black, err := CompileSource(ScopeUser, DenyFirst, []string{city}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,9 +86,9 @@ func TestHangzhouSourceRules(t *testing.T) {
 	if dir == "" {
 		t.Skip("NPS_TEST_CITY_DIR not set")
 	}
-	oldIP, oldSite := GeoFiles()
-	t.Cleanup(func() { SetGeoData(oldIP, oldSite) })
-	SetGeoData(filepath.Join(dir, "geoip.dat"), "")
+	oldIP, oldSite, oldASN := GeoFiles()
+	t.Cleanup(func() { SetGeoData(oldIP, oldSite, oldASN) })
+	SetGeoData(filepath.Join(dir, "geoip.dat"), "", "")
 	const rule = "geocity:CN|浙江省|杭州市"
 	cities, err := SearchCities("浙江省 杭州", 10)
 	if err != nil || len(cities) != 1 || cities[0].Rule != rule {
@@ -97,11 +97,11 @@ func TestHangzhouSourceRules(t *testing.T) {
 	if _, err := ValidateSource(ScopeUser, []string{rule, "geocity:CN|浙江省|不存在市"}); err == nil {
 		t.Fatal("unknown city accepted")
 	}
-	white, err := CompileSource(ScopeUser, DenyFirst, nil, []string{rule})
+	white, err := CompileSource(ScopeUser, DenyFirst, nil, []string{rule}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	black, err := CompileSource(ScopeUser, DenyFirst, []string{rule}, nil)
+	black, err := CompileSource(ScopeUser, DenyFirst, []string{rule}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

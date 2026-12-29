@@ -1,51 +1,49 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/djylb/nps/lib/cluster"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/logs"
+
+	"github.com/djylb/nps/lib/proxy"
 	"github.com/djylb/nps/lib/rate"
-	"github.com/djylb/nps/server/proxy"
 )
 
-var clusterStart sync.Once
-
-// closeClusterTask changes runtime only; desired state is committed separately.
-func closeClusterTask(id int) {
-	taskLifecycleMu.Lock()
-	defer taskLifecycleMu.Unlock()
-	closeTaskLocked(id)
+// s.closeClusterTask changes runtime only; desired state is committed separately.
+func (s *Server) closeClusterTask(id int) {
+	s.db.JsonDb.TaskLifecycleMu.Lock()
+	defer s.db.JsonDb.TaskLifecycleMu.Unlock()
+	s.closeTaskLocked(id)
 }
 
-func closeTaskLocked(id int) {
-	if v, ok := RunList.LoadAndDelete(id); ok {
+func (s *Server) closeTaskLocked(id int) {
+	if v, ok := s.tasks.LoadAndDelete(id); ok {
 		if service, ok := v.(proxy.Service); ok {
 			_ = service.Close()
 		}
 	}
 }
 
-func clusterTaskHooks() file.ClusterHooks {
+func (s *Server) clusterTaskHooks() file.ClusterHooks {
 	return file.ClusterHooks{
 		Apply: func(apply func()) {
-			taskLifecycleMu.Lock()
-			defer taskLifecycleMu.Unlock()
+			s.db.JsonDb.TaskLifecycleMu.Lock()
+			defer s.db.JsonDb.TaskLifecycleMu.Unlock()
 			apply()
 		},
 		Before: func(kind string, id int) {
 			switch kind {
 			case "tasks":
-				closeTaskLocked(id)
+				s.closeTaskLocked(id)
 			case "hosts":
-				HttpProxyCache.Remove(id)
+				s.hostCache.Remove(id)
 			case "clients":
-				if Bridge != nil {
-					Bridge.DelClient(id)
+				if s.bridge != nil {
+					s.bridge.DelClient(id)
 				}
 			}
 		},
@@ -55,11 +53,11 @@ func clusterTaskHooks() file.ClusterHooks {
 			}
 			switch kind {
 			case "tasks":
-				if t, e := file.GetDb().GetTask(id); e == nil && file.ClusterOwns(t.Node) {
-					applyTaskLocked(t)
+				if t, e := s.db.GetTask(id); e == nil && s.db.JsonDb.ClusterOwns(t.Node) {
+					s.applyTaskLocked(t)
 				}
 			case "hosts":
-				if h, e := file.GetDb().GetHostById(id); e == nil && file.ClusterOwns(h.Node) {
+				if h, e := s.db.GetHostById(id); e == nil && s.db.JsonDb.ClusterOwns(h.Node) {
 					h.Lock()
 					h.AppliedRevision = h.Revision
 					h.ApplyError = ""
@@ -70,57 +68,53 @@ func clusterTaskHooks() file.ClusterHooks {
 	}
 }
 
-func startClusterWorker() {
-	if !file.ClusterEnabled() {
-		return
-	}
-	clusterStart.Do(func() {
-		file.SetClusterHooks(clusterTaskHooks())
-		go func() {
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
-				if err := file.ClusterSync(); err != nil {
-					logs.Warn("cluster configuration sync unavailable")
-					continue
-				}
-				if err := processClusterCommands(); err != nil {
-					logs.Warn("cluster command sync unavailable")
-				}
-				dealClientData()
-				publishClusterRuntime()
-				if err := file.ClusterRefreshRuntime(); err != nil {
-					logs.Warn("cluster runtime sync unavailable")
-				}
+func (s *Server) clusterWorker(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.db.JsonDb.ClusterSync(); err != nil {
+				log.Warn("cluster configuration sync unavailable")
+				continue
 			}
-		}()
-	})
+			if err := s.processClusterCommands(); err != nil {
+				log.Warn("cluster command sync unavailable")
+			}
+			s.dealClientData()
+			_ = s.publishClusterRuntime()
+			if err := s.db.JsonDb.ClusterRefreshRuntime(); err != nil {
+				log.Warn("cluster runtime sync unavailable")
+			}
+		}
+	}
+}
+func (s *Server) applyClusterTask(t *file.Tunnel) {
+	s.db.JsonDb.TaskLifecycleMu.Lock()
+	defer s.db.JsonDb.TaskLifecycleMu.Unlock()
+	s.applyTaskLocked(t)
 }
 
-func applyClusterTask(t *file.Tunnel) {
-	taskLifecycleMu.Lock()
-	defer taskLifecycleMu.Unlock()
-	applyTaskLocked(t)
-}
-
-func applyTaskLocked(t *file.Tunnel) {
-	if !file.ClusterOwns(t.Node) {
+func (s *Server) applyTaskLocked(t *file.Tunnel) {
+	if !s.db.JsonDb.ClusterOwns(t.Node) {
 		return
 	}
-	if current, ok := file.GetDb().JsonDb.Tasks.Load(t.Id); t.Id > 0 && (!ok || current != t) {
+	if current, ok := s.db.JsonDb.Tasks.Load(t.Id); t.Id > 0 && (!ok || current != t) {
 		return
 	}
 	t.RLock()
 	enabled := t.Status
 	t.RUnlock()
 	if !enabled {
-		closeTaskLocked(t.Id)
+		s.closeTaskLocked(t.Id)
 		setTaskRuntime(t, false, false, nil)
 		return
 	}
-	err := addTaskLocked(t)
-	_, running := RunList.Load(t.Id)
-	setTaskRuntime(t, running, taskNeedsClient(t) && !taskClientOnline(t), err)
+	err := s.addTaskLocked(t)
+	_, running := s.tasks.Load(t.Id)
+	setTaskRuntime(t, running, taskNeedsClient(t) && !s.taskClientOnline(t), err)
 }
 
 func setTaskRuntime(t *file.Tunnel, running, waiting bool, err error) {
@@ -136,45 +130,45 @@ func setTaskRuntime(t *file.Tunnel, running, waiting bool, err error) {
 	t.AppliedRevision = t.Revision
 }
 
-func publishClusterRuntime() error {
-	return file.ClusterWithLock(publishClusterRuntimeLocked)
+func (s *Server) publishClusterRuntime() error {
+	return s.db.JsonDb.ClusterWithLock(s.publishClusterRuntimeLocked)
 }
 
-func publishClusterRuntimeLocked() error {
-	store := file.ClusterBackendStore()
+func (s *Server) publishClusterRuntimeLocked() error {
+	store := s.db.JsonDb.ClusterBackendStore()
 	if store == nil {
 		return nil
 	}
-	db := file.GetDb().JsonDb
+	db := s.db.JsonDb
 	db.Tasks.Range(func(_, v any) bool {
 		t := v.(*file.Tunnel)
-		if file.ClusterOwns(t.Node) {
+		if s.db.JsonDb.ClusterOwns(t.Node) {
 			t.Lock()
-			_, t.RunStatus = RunList.Load(t.Id)
+			_, t.RunStatus = s.tasks.Load(t.Id)
 			t.Unlock()
 		}
 		return true
 	})
-	if err := store.Heartbeat(file.ClusterNode()); err != nil {
-		logs.Warn("cluster heartbeat unavailable")
+	if err := store.Heartbeat(s.db.JsonDb.ClusterNode()); err != nil {
+		log.Warn("cluster heartbeat unavailable")
 		return err
 	}
 	if err := store.PutRuntimes(file.ClusterRuntimeRows(db)); err != nil {
-		logs.Warn("cluster runtime persistence unavailable")
+		log.Warn("cluster runtime persistence unavailable")
 		return err
 	}
 	return nil
 }
 
-func processClusterCommands() error {
-	store := file.ClusterBackendStore()
+func (s *Server) processClusterCommands() error {
+	store := s.db.JsonDb.ClusterBackendStore()
 	commands, err := store.ClaimCommands(20)
 	if err != nil {
 		return err
 	}
 	for _, cmd := range commands {
-		if err := file.ClusterWithLock(func() error {
-			message, err := executeClusterCommandOnce(cmd)
+		if err := s.db.JsonDb.ClusterWithLock(func() error {
+			message, err := s.executeClusterCommandOnce(cmd)
 			if err != nil {
 				return err
 			}
@@ -186,27 +180,27 @@ func processClusterCommands() error {
 	return nil
 }
 
-// executeClusterCommand runs only while the configuration lifecycle lock is held.
-func executeClusterCommand(cmd cluster.Command) error {
-	if cmd.Node != file.ClusterNode() {
+// s.executeClusterCommand runs only while the configuration lifecycle lock is held.
+func (s *Server) executeClusterCommand(cmd cluster.Command) error {
+	if cmd.Node != s.db.JsonDb.ClusterNode() {
 		return errors.New("command belongs to another node")
 	}
 	var failure error
 	switch cmd.Action {
 	case "disconnect_client":
-		if Bridge != nil {
-			Bridge.DelClient(cmd.ObjectID)
+		if s.bridge != nil {
+			s.bridge.DelClient(cmd.ObjectID)
 		}
 	case "update_client":
-		if Bridge == nil {
+		if s.bridge == nil {
 			failure = errors.New("bridge unavailable")
 		} else {
-			_, failure = Bridge.RequestClientUpdate(cmd.ObjectID)
+			_, failure = s.bridge.RequestClientUpdate(cmd.ObjectID)
 		}
 	case "restart_task":
-		if t, e := file.GetDb().GetTask(cmd.ObjectID); e == nil && file.ClusterOwns(t.Node) {
-			closeClusterTask(t.Id)
-			applyClusterTask(t)
+		if t, e := s.db.GetTask(cmd.ObjectID); e == nil && s.db.JsonDb.ClusterOwns(t.Node) {
+			s.closeClusterTask(t.Id)
+			s.applyClusterTask(t)
 			if t.ApplyError != "" {
 				failure = errors.New("resource could not start")
 			}
@@ -214,15 +208,15 @@ func executeClusterCommand(cmd cluster.Command) error {
 			failure = errors.New("resource unavailable on node")
 		}
 	case "stop_task":
-		if t, e := file.GetDb().GetTask(cmd.ObjectID); e == nil && file.ClusterOwns(t.Node) {
-			closeClusterTask(cmd.ObjectID)
+		if t, e := s.db.GetTask(cmd.ObjectID); e == nil && s.db.JsonDb.ClusterOwns(t.Node) {
+			s.closeClusterTask(cmd.ObjectID)
 		} else {
 			failure = errors.New("resource unavailable on node")
 		}
 	case "reset_flow":
-		failure = resetClusterFlow(file.GetDb().JsonDb, file.ClusterNode(), cmd.Kind, cmd.ObjectID)
+		failure = resetClusterFlow(s.db.JsonDb, s.db.JsonDb.ClusterNode(), cmd.Kind, cmd.ObjectID)
 		if failure == nil {
-			failure = publishClusterRuntimeLocked()
+			failure = s.publishClusterRuntimeLocked()
 		}
 	default:
 		failure = errors.New("unsupported node command")
@@ -230,25 +224,27 @@ func executeClusterCommand(cmd cluster.Command) error {
 	return failure
 }
 
-func ClusterCommand(node, action, kind string, id int) (int64, error) {
+func (s *Server) ClusterCommand(node, action, kind string, id int) (int64, error) {
 	if node == "" {
-		node = file.ClusterNode()
+		node = s.db.JsonDb.ClusterNode()
 	}
-	return file.ClusterBackendStore().Enqueue(node, action, kind, id, json.RawMessage(`{}`))
+	return s.db.JsonDb.ClusterBackendStore().Enqueue(node, action, kind, id, json.RawMessage(`{}`))
 }
 
-func setClusterTaskStatus(id int, status bool) error {
-	t, err := file.GetDb().GetTask(id)
+func (s *Server) setClusterTaskStatus(id int, status bool) error {
+	t, err := s.db.GetTask(id)
 	if err != nil {
 		return err
 	}
 	copy := t.Clone()
 	copy.Status = status
-	return file.GetDb().UpdateTask(copy)
+	return s.db.UpdateTask(copy)
 }
 
-// ClusterNodeView exposes transport-independent management information.
-func ClusterNodeView() ([]cluster.Node, error) { return file.ClusterBackendStore().Nodes() }
+// s.ClusterNodeView exposes transport-independent management information.
+func (s *Server) ClusterNodeView() ([]cluster.Node, error) {
+	return s.db.JsonDb.ClusterBackendStore().Nodes()
+}
 
 // resetClusterFlow changes this node's counters without writing shared configuration.
 func resetClusterFlow(db *file.JsonDb, node, kind string, id int) error {

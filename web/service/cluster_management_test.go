@@ -48,11 +48,11 @@ func (s *managementClusterStore) Enqueue(node, action, kind string, id int, payl
 	s.commands = append(s.commands, cluster.Command{ID: n, Node: node, Action: action, Kind: kind, ObjectID: id, State: "queued"})
 	return n, nil
 }
-func clusterManagementFixture(t *testing.T) *managementClusterStore {
+func clusterManagementFixture(t *testing.T) (*managementClusterStore, *file.DbUtils) {
 	t.Helper()
 	s := &managementClusterStore{next: 200}
-	file.Db = &file.DbUtils{JsonDb: &file.JsonDb{}}
-	if e := file.ConfigureCluster(s, "a"); e != nil {
+	db := file.New(t.TempDir())
+	if e := db.JsonDb.ConfigureCluster(s, "a"); e != nil {
 		t.Fatal(e)
 	}
 	data := []struct {
@@ -68,10 +68,10 @@ func clusterManagementFixture(t *testing.T) *managementClusterStore {
 	for _, d := range data {
 		s.records = append(s.records, cluster.Record{Kind: d.kind, ID: d.id, Node: "b", Version: 10, Data: json.RawMessage(d.value)})
 	}
-	if e := file.ClusterSync(); e != nil {
+	if e := db.JsonDb.ClusterSync(); e != nil {
 		t.Fatal(e)
 	}
-	return s
+	return s, db
 }
 
 // Cluster configuration is bootstrap-only, so run these integration cases in an isolated process.
@@ -88,10 +88,10 @@ func TestClusterManagementIntegration(t *testing.T) {
 	}
 
 	t.Run("NPC host refresh preserves manual status and deletion", func(t *testing.T) {
-		backend := clusterManagementFixture(t)
-		db := file.GetDb()
+		backend, db := clusterManagementFixture(t)
+
 		c, _ := db.GetClient(1)
-		svc := DefaultIndexService{Backend: Backend{Repository: defaultRepository{}, Runtime: stubRuntime{}}}
+		svc := DefaultIndexService{Backend: Backend{Store: db, Repository: storeRepository{db: db}, Runtime: stubRuntime{}}}
 		for _, action := range []string{"stop", "delete"} {
 			for i := 0; i < 30; i++ {
 				host := &file.Host{Id: 981, Node: "a", NoStore: true, Client: c, Host: "npc.example", Flow: &file.Flow{}, Target: &file.Target{}}
@@ -137,26 +137,26 @@ func TestClusterManagementIntegration(t *testing.T) {
 		}
 	})
 	t.Run("rejected client edit has no runtime or index side effects", func(t *testing.T) {
-		s := clusterManagementFixture(t)
+		s, db := clusterManagementFixture(t)
 		s.reject = true
-		original, _ := file.GetDb().GetClient(1)
+		original, _ := db.GetClient(1)
 		limit := original.Rate.Limit()
-		svc := DefaultClientService{ConfigProvider: func() *servercfg.Snapshot { return &servercfg.Snapshot{} }}
-		_, e := svc.Edit(EditClientInput{ID: 1, ExpectedRevision: 10, IsAdmin: true, VKey: "new-key", Remark: "new", RateLimit: 77})
+		svc := DefaultClientService{Backend: NewBackend(db, nil), ConfigProvider: func() *servercfg.Snapshot { return &servercfg.Snapshot{} }}
+		e := svc.Edit(EditClientInput{ID: 1, ExpectedRevision: 10, IsAdmin: true, VKey: "new-key", Remark: "new", RateLimit: 77})
 		if !errors.Is(e, cluster.ErrConflict) {
 			t.Fatalf("wrong error %v", e)
 		}
-		got, _ := file.GetDb().GetClient(1)
+		got, _ := db.GetClient(1)
 		if got.VerifyKey != "old-key" || got.Remark == "new" || got.Rate.Limit() != limit {
 			t.Fatal("rejected edit leaked into live configuration")
 		}
-		if _, ok := file.Blake2bVkeyIndex.Get(crypt.Blake2b("old-key")); !ok {
+		if _, err := db.GetClientIdByBlake2bVkey(crypt.Blake2b("old-key")); err != nil {
 			t.Fatal("rejected save removed key index")
 		}
 	})
 	t.Run("repository getters isolate edits", func(t *testing.T) {
-		clusterManagementFixture(t)
-		repo := defaultRepository{}
+		_, db := clusterManagementFixture(t)
+		repo := storeRepository{db: db}
 		c, e := repo.GetClient(1)
 		if e != nil {
 			t.Fatal(e)
@@ -172,16 +172,16 @@ func TestClusterManagementIntegration(t *testing.T) {
 			t.Fatal(e)
 		}
 		tunnel.Target.TargetStr = "changed"
-		liveC, _ := file.GetDb().GetClient(1)
-		liveH, _ := file.GetDb().GetHostById(3)
-		liveT, _ := file.GetDb().GetTask(2)
+		liveC, _ := db.GetClient(1)
+		liveH, _ := db.GetHostById(3)
+		liveT, _ := db.GetTask(2)
 		if liveC.Cnf.U == "changed" || liveH.Host == "changed" || liveT.Target.TargetStr == "changed" {
 			t.Fatal("repository returned a mutable live object")
 		}
 	})
 	t.Run("global update retains CAS metadata", func(t *testing.T) {
-		s := clusterManagementFixture(t)
-		if e := (DefaultGlobalService{}).Save(SaveGlobalInput{ExpectedRevision: 10, MaxConn: 12}); e != nil {
+		s, db := clusterManagementFixture(t)
+		if e := (DefaultGlobalService{Backend: NewBackend(db, nil)}).Save(SaveGlobalInput{ExpectedRevision: 10, MaxConn: 12}); e != nil {
 			t.Fatal(e)
 		}
 		if len(s.changes) != 1 || s.changes[0].Expected != 10 || s.changes[0].Node != "b" {
@@ -189,21 +189,21 @@ func TestClusterManagementIntegration(t *testing.T) {
 		}
 	})
 	t.Run("cluster task save owns lifecycle once", func(t *testing.T) {
-		clusterManagementFixture(t)
+		_, db := clusterManagementFixture(t)
 		starts := 0
-		file.SetClusterHooks(file.ClusterHooks{After: func(kind string, id int, deleted bool) {
+		db.JsonDb.SetClusterHooks(file.ClusterHooks{After: func(kind string, id int, deleted bool) {
 			if kind == "tasks" && !deleted {
 				starts++
 			}
 		}})
-		svc := DefaultIndexService{Backend: Backend{Repository: defaultRepository{}, Runtime: rejectExtraStartRuntime{}}}
-		if _, e := svc.AddTunnel(AddTunnelInput{ClientID: 1, Port: 18081, Mode: "tcp"}); e != nil {
+		svc := DefaultIndexService{Backend: Backend{Store: db, Repository: storeRepository{db: db}, Runtime: rejectExtraStartRuntime{}}}
+		if _, e := svc.AddTunnel(TunnelInput{ClientID: 1, Tunnel: &file.Tunnel{Port: 18081, Mode: "tcp"}}); e != nil {
 			t.Fatal(e)
 		}
 		if starts != 1 {
 			t.Fatalf("resource applied %d times", starts)
 		}
-		if _, e := svc.EditTunnel(EditTunnelInput{ID: 2, ExpectedRevision: 10, Port: 18080, Mode: "tcp"}); e != nil {
+		if _, e := svc.EditTunnel(TunnelInput{ID: 2, ExpectedRevision: 10, Tunnel: &file.Tunnel{Port: 18080, Mode: "tcp"}}); e != nil {
 			t.Fatal(e)
 		}
 		if starts != 2 {
@@ -211,18 +211,18 @@ func TestClusterManagementIntegration(t *testing.T) {
 		}
 	})
 	t.Run("host save commits one object and retains owner", func(t *testing.T) {
-		s := clusterManagementFixture(t)
+		s, db := clusterManagementFixture(t)
 		s.reject = true
-		svc := DefaultIndexService{Backend: Backend{Repository: defaultRepository{}, Runtime: stubRuntime{}}}
-		if _, e := svc.EditHost(EditHostInput{ID: 3, ExpectedRevision: 10, Host: "new.example", Scheme: "all"}); !errors.Is(e, cluster.ErrConflict) {
+		svc := DefaultIndexService{Backend: Backend{Store: db, Repository: storeRepository{db: db}, Runtime: stubRuntime{}}}
+		if _, e := svc.EditHost(HostInput{ID: 3, ExpectedRevision: 10, Host: &file.Host{Host: "new.example", Scheme: "all"}}); !errors.Is(e, cluster.ErrConflict) {
 			t.Fatal(e)
 		}
-		h, _ := file.GetDb().GetHostById(3)
+		h, _ := db.GetHostById(3)
 		if h.Host != "old.example" {
 			t.Fatal("failed host edit changed live host")
 		}
 		s.reject = false
-		if _, e := svc.EditHost(EditHostInput{ID: 3, ExpectedRevision: 10, Host: "new.example", Scheme: "all"}); e != nil {
+		if _, e := svc.EditHost(HostInput{ID: 3, ExpectedRevision: 10, Host: &file.Host{Host: "new.example", Scheme: "all"}}); e != nil {
 			t.Fatal(e)
 		}
 		if len(s.changes) != 1 || s.changes[0].Kind != "hosts" || s.changes[0].Node != "b" || s.changes[0].Expected != 10 {
@@ -230,28 +230,28 @@ func TestClusterManagementIntegration(t *testing.T) {
 		}
 	})
 	t.Run("foreign node port validation and owner-directed command", func(t *testing.T) {
-		backend := clusterManagementFixture(t)
-		svc := DefaultIndexService{Backend: Backend{Repository: defaultRepository{}, Runtime: stubRuntime{portAvailable: func(*file.Tunnel) bool { t.Fatal("foreign node checked a local port"); return false }}}}
-		if _, err := svc.AddTunnel(AddTunnelInput{Node: "b", ClientID: 1, Mode: "tcp", Port: 19090}); err != nil {
+		backend, db := clusterManagementFixture(t)
+		svc := DefaultIndexService{Backend: Backend{Store: db, Repository: storeRepository{db: db}, Runtime: stubRuntime{portAvailable: func(*file.Tunnel) bool { t.Fatal("foreign node checked a local port"); return false }}}}
+		if _, err := svc.AddTunnel(TunnelInput{Node: "b", ClientID: 1, Tunnel: &file.Tunnel{Mode: "tcp", Port: 19090}}); err != nil {
 			t.Fatal(err)
 		}
 		if len(backend.changes) != 1 || backend.changes[0].Node != "b" {
 			t.Fatal("selected node was not persisted")
 		}
-		if _, err := svc.AddTunnel(AddTunnelInput{Node: "missing", ClientID: 1, Mode: "tcp", Port: 19091}); err == nil {
+		if _, err := svc.AddTunnel(TunnelInput{Node: "missing", ClientID: 1, Tunnel: &file.Tunnel{Mode: "tcp", Port: 19091}}); err == nil {
 			t.Fatal("unknown node accepted")
 		}
-		if _, err := svc.AddTunnel(AddTunnelInput{Node: "b", ClientID: 1, Mode: "tcp"}); err == nil {
+		if _, err := svc.AddTunnel(TunnelInput{Node: "b", ClientID: 1, Tunnel: &file.Tunnel{Mode: "tcp"}}); err == nil {
 			t.Fatal("remote automatic port accepted")
 		}
-		client, _ := file.GetDb().GetClient(1)
+		client, _ := db.GetClient(1)
 		client.IsConnect = true
-		id, err := QueueClientCommand(1, "", "disconnect_client")
+		id, err := NewBackend(db, nil).QueueClientCommand(1, "", "disconnect_client")
 		if err != nil || id != 1 || backend.commands[0].Node != "a" {
 			t.Fatalf("local online routing: %+v %v", backend.commands, err)
 		}
 		client.IsConnect = false
-		id, err = QueueClientCommand(1, "", "update_client")
+		id, err = NewBackend(db, nil).QueueClientCommand(1, "", "update_client")
 		if err != nil || id != 2 || backend.commands[1].Node != "b" {
 			t.Fatalf("owner routing: %+v %v", backend.commands, err)
 		}
@@ -264,29 +264,29 @@ func TestClusterManagementIntegration(t *testing.T) {
 	})
 
 	t.Run("stale browser revisions cannot overwrite current drafts", func(t *testing.T) {
-		backend := clusterManagementFixture(t)
-		client := DefaultClientService{ConfigProvider: func() *servercfg.Snapshot { return &servercfg.Snapshot{} }}
-		if _, err := client.Edit(EditClientInput{ID: 1, ExpectedRevision: 9, VKey: "old-key", IsAdmin: true}); !errors.Is(err, cluster.ErrConflict) {
+		backend, db := clusterManagementFixture(t)
+		client := DefaultClientService{Backend: NewBackend(db, nil), ConfigProvider: func() *servercfg.Snapshot { return &servercfg.Snapshot{} }}
+		if err := client.Edit(EditClientInput{ID: 1, ExpectedRevision: 9, VKey: "old-key", IsAdmin: true}); !errors.Is(err, cluster.ErrConflict) {
 			t.Fatalf("stale client accepted: %v", err)
 		}
-		svc := DefaultIndexService{Backend: Backend{Repository: defaultRepository{}, Runtime: stubRuntime{}}}
-		if _, err := svc.EditTunnel(EditTunnelInput{ID: 2, ExpectedRevision: 9, Port: 18080, Mode: "tcp"}); !errors.Is(err, cluster.ErrConflict) {
+		svc := DefaultIndexService{Backend: Backend{Store: db, Repository: storeRepository{db: db}, Runtime: stubRuntime{}}}
+		if _, err := svc.EditTunnel(TunnelInput{ID: 2, ExpectedRevision: 9, Tunnel: &file.Tunnel{Port: 18080, Mode: "tcp"}}); !errors.Is(err, cluster.ErrConflict) {
 			t.Fatalf("stale task accepted: %v", err)
 		}
-		if _, err := svc.EditHost(EditHostInput{ID: 3, ExpectedRevision: 9, Host: "old.example"}); !errors.Is(err, cluster.ErrConflict) {
+		if _, err := svc.EditHost(HostInput{ID: 3, ExpectedRevision: 9, Host: &file.Host{Host: "old.example"}}); !errors.Is(err, cluster.ErrConflict) {
 			t.Fatalf("stale host accepted: %v", err)
 		}
-		if err := (DefaultGlobalService{}).Save(SaveGlobalInput{ExpectedRevision: 9, MaxConn: 12}); !errors.Is(err, cluster.ErrConflict) {
+		if err := (DefaultGlobalService{Backend: NewBackend(db, nil)}).Save(SaveGlobalInput{ExpectedRevision: 9, MaxConn: 12}); !errors.Is(err, cluster.ErrConflict) {
 			t.Fatalf("stale global accepted: %v", err)
 		}
 		for _, resource := range []struct {
 			kind string
 			id   int
 		}{{"clients", 1}, {"tasks", 2}, {"hosts", 3}} {
-			if _, err := ControlClusterObject(resource.kind, resource.id, 9, "flow_limit", "clear"); !errors.Is(err, cluster.ErrConflict) {
+			if _, err := NewBackend(db, nil).ControlClusterObject(resource.kind, resource.id, 9, "flow_limit", "clear"); !errors.Is(err, cluster.ErrConflict) {
 				t.Fatalf("stale control accepted %s: %v", resource.kind, err)
 			}
-			if err := DeleteClusterObject(resource.kind, resource.id, 9); !errors.Is(err, cluster.ErrConflict) {
+			if err := NewBackend(db, nil).DeleteClusterObject(resource.kind, resource.id, 9); !errors.Is(err, cluster.ErrConflict) {
 				t.Fatalf("stale delete accepted %s: %v", resource.kind, err)
 			}
 		}
@@ -296,43 +296,30 @@ func TestClusterManagementIntegration(t *testing.T) {
 	})
 
 	t.Run("unprivileged client reset cannot commit or queue", func(t *testing.T) {
-		backend := clusterManagementFixture(t)
-		_, err := (DefaultClientService{}).Edit(EditClientInput{ID: 1, ExpectedRevision: 10, ResetFlow: true, Remark: "must not save"})
+		backend, db := clusterManagementFixture(t)
+		err := (DefaultClientService{Backend: NewBackend(db, nil)}).Edit(EditClientInput{ID: 1, ExpectedRevision: 10, ResetFlow: true, Remark: "must not save"})
 		if !errors.Is(err, ErrForbidden) {
 			t.Fatalf("unprivileged reset accepted: %v", err)
 		}
 		if len(backend.changes) != 0 || len(backend.commands) != 0 {
 			t.Fatal("unauthorized reset changed config or queued command")
 		}
-		live, _ := file.GetDb().GetClient(1)
+		live, _ := db.GetClient(1)
 		if live.Flow.Values().InletFlow != 12 {
 			t.Fatal("unauthorized flow reset")
 		}
 	})
-	t.Run("snapshot locks independently mutable health state", func(t *testing.T) {
-		clusterManagementFixture(t)
-		client, _ := file.GetDb().GetClient(1)
-		tunnel, _ := file.GetDb().GetTask(2)
-		host, _ := file.GetDb().GetHostById(3)
+	t.Run("snapshot locks mutable resource settings", func(t *testing.T) {
+		_, db := clusterManagementFixture(t)
+		client, _ := db.GetClient(1)
+		tunnel, _ := db.GetTask(2)
+		host, _ := db.GetHostById(3)
 		stop := make(chan struct{})
 		go func() {
 			defer close(stop)
 			for i := 0; i < 1000; i++ {
-				tunnel.Health.Lock()
-				if i%2 == 0 {
-					tunnel.Health.HealthRemoveArr = []string{"down", strconv.Itoa(i)}
-				} else {
-					tunnel.Health.HealthRemoveArr = nil
-				}
-				tunnel.Health.HealthMap = map[string]int{"backend": i}
-				tunnel.Health.Unlock()
-				host.Health.Lock()
-				if i%2 == 0 {
-					host.Health.HealthRemoveArr = []string{"down", strconv.Itoa(i)}
-				} else {
-					host.Health.HealthRemoveArr = nil
-				}
-				host.Health.Unlock()
+				tunnel.Modify(func(t *file.Tunnel) { t.Remark = strconv.Itoa(i) })
+				host.Modify(func(h *file.Host) { h.Remark = strconv.Itoa(i) })
 			}
 		}()
 		for i := 0; i < 1000; i++ {
@@ -350,21 +337,21 @@ func TestClusterManagementIntegration(t *testing.T) {
 	})
 
 	t.Run("control commits caller revision and routes reset receipt", func(t *testing.T) {
-		backend := clusterManagementFixture(t)
-		if _, err := ControlClusterObject("tasks", 2, 10, "", "stop"); err != nil {
+		backend, db := clusterManagementFixture(t)
+		if _, err := NewBackend(db, nil).ControlClusterObject("tasks", 2, 10, "", "stop"); err != nil {
 			t.Fatal(err)
 		}
 		if len(backend.changes) != 1 || backend.changes[0].Expected != 10 || backend.changes[0].Node != "b" {
 			t.Fatalf("lost browser CAS or owner: %+v", backend.changes)
 		}
-		tunnel, _ := file.GetDb().GetTask(2)
+		tunnel, _ := db.GetTask(2)
 		if tunnel.Status {
 			t.Fatal("stop config not installed")
 		}
-		if result, err := ControlClusterObject("hosts", 3, 10, "flow", "clear"); err != nil || len(result.CommandIDs) != 1 || result.CommandIDs[0] != 1 || backend.commands[0].Node != "b" {
+		if result, err := NewBackend(db, nil).ControlClusterObject("hosts", 3, 10, "flow", "clear"); err != nil || len(result.CommandIDs) != 1 || result.CommandIDs[0] != 1 || backend.commands[0].Node != "b" {
 			t.Fatalf("owner receipt missing: %+v %v %+v", result, err, backend.commands)
 		}
-		if err := DeleteClusterObject("hosts", 3, 10); err != nil {
+		if err := NewBackend(db, nil).DeleteClusterObject("hosts", 3, 10); err != nil {
 			t.Fatal(err)
 		}
 		if len(backend.changes) != 2 || !backend.changes[1].Delete || backend.changes[1].Expected != 10 {

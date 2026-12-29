@@ -16,16 +16,6 @@ import (
 	"github.com/djylb/nps/lib/rate"
 )
 
-type ClusterNodeStatus struct {
-	Node       string
-	Online     bool
-	Addr       string
-	Version    string
-	InletFlow  int64
-	ExportFlow int64
-	Updated    time.Time
-}
-
 type ClusterBackend interface {
 	Snapshot() (cluster.Snapshot, error)
 	ApplyBatch([]cluster.Change) ([]cluster.Record, error)
@@ -56,10 +46,8 @@ type clusterPersistence struct {
 	hooks    ClusterHooks
 }
 
-var clusterState *clusterPersistence
-
 // ConfigureCluster runs once at bootstrap, before any file database access.
-func ConfigureCluster(backend ClusterBackend, node string) error {
+func (s *JsonDb) ConfigureCluster(backend ClusterBackend, node string) error {
 	snapshot, err := backend.Snapshot()
 	if err != nil {
 		return err
@@ -72,34 +60,34 @@ func ConfigureCluster(backend ClusterBackend, node string) error {
 		r = canonicalRecord(r)
 		p.records[clusterKey(r.Kind, r.ID)] = r
 	}
-	clusterState = p
-	SetPersistence(p)
+	s.clusterState = p
+	s.SetPersistence(p)
 	return nil
 }
 
-func ClusterEnabled() bool { return clusterState != nil }
-func ClusterNode() string {
-	if clusterState == nil {
+func (s *JsonDb) ClusterEnabled() bool { return s.clusterState != nil }
+func (s *JsonDb) ClusterNode() string {
+	if s.clusterState == nil {
 		return ""
 	}
-	return clusterState.node
+	return s.clusterState.node
 }
-func ClusterBackendStore() ClusterBackend {
-	if clusterState == nil {
+func (s *JsonDb) ClusterBackendStore() ClusterBackend {
+	if s.clusterState == nil {
 		return nil
 	}
-	return clusterState.backend
+	return s.clusterState.backend
 }
-func SetClusterHooks(h ClusterHooks) {
-	if clusterState != nil {
-		clusterState.hooks = h
+func (s *JsonDb) SetClusterHooks(h ClusterHooks) {
+	if s.clusterState != nil {
+		s.clusterState.hooks = h
 	}
 }
 
 // ClusterWithLock serializes owner runtime operations with committed configuration hooks.
 // Callbacks must not call configuration writers or take this lock again.
-func ClusterWithLock(operation func() error) error {
-	p := clusterState
+func (s *JsonDb) ClusterWithLock(operation func() error) error {
+	p := s.clusterState
 	if p == nil {
 		return operation()
 	}
@@ -117,12 +105,6 @@ func canonicalRecord(r cluster.Record) cluster.Record {
 		r.Data, _ = json.Marshal(fields)
 	}
 	return r
-}
-
-func releaseClusterPassword(t *Tunnel) {
-	taskPasswordLock.Lock()
-	releaseTaskPasswordLocked(t.Id)
-	taskPasswordLock.Unlock()
 }
 
 func injectClusterMetadata(r cluster.Record) []byte {
@@ -158,11 +140,11 @@ func (p *clusterPersistence) Save(string, []byte) error {
 	return errors.New("cluster snapshot writes are disabled; save a versioned record")
 }
 
-func ClusterAllocateID(kind string) int32 {
-	if clusterState == nil {
+func (s *JsonDb) ClusterAllocateID(kind string) int32 {
+	if s.clusterState == nil {
 		return 0
 	}
-	id, err := clusterState.backend.AllocateID(kind)
+	id, err := s.clusterState.backend.AllocateID(kind)
 	if err != nil || id <= 0 || id > 2147483647 {
 		return 0
 	}
@@ -215,7 +197,7 @@ func (s *JsonDb) clusterObject(kind string, id int) any {
 
 // ClusterSave commits before replacing runtime-visible configuration.
 func (s *JsonDb) ClusterSave(kind string, value any) error {
-	p := clusterState
+	p := s.clusterState
 	if p == nil {
 		return errors.New("cluster storage is disabled")
 	}
@@ -280,7 +262,7 @@ func (s *JsonDb) ClusterDeleteExpected(kind string, id int, expected int64) erro
 }
 
 func (s *JsonDb) clusterDelete(kind string, id int, expected int64, checkExpected bool) error {
-	p := clusterState
+	p := s.clusterState
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r, ok := p.records[clusterKey(kind, id)]
@@ -313,7 +295,7 @@ func (s *JsonDb) clusterDelete(kind string, id int, expected int64, checkExpecte
 // ClusterFlush is a compatibility path for older bulk mutation callers.
 // The periodic runtime writer never calls it in cluster mode.
 func (s *JsonDb) ClusterFlush(kind string) error {
-	p := clusterState
+	p := s.clusterState
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	changes := []cluster.Change{}
@@ -348,8 +330,8 @@ func (s *JsonDb) ClusterFlush(kind string) error {
 	return p.apply(s, result)
 }
 
-func ClusterSync() error {
-	p := clusterState
+func (s *JsonDb) ClusterSync() error {
+	p := s.clusterState
 	if p == nil {
 		return nil
 	}
@@ -375,7 +357,7 @@ func ClusterSync() error {
 			changes = append(changes, r)
 		}
 	}
-	if err := p.apply(GetDb().JsonDb, changes); err != nil {
+	if err := p.apply(s, changes); err != nil {
 		return err
 	}
 	p.revision = snapshot.Revision
@@ -476,22 +458,27 @@ func (p *clusterPersistence) merge(s *JsonDb, r cluster.Record) {
 		case "clients":
 			if old, ok := s.Clients.Load(r.ID); ok {
 				c := old.(*Client)
-				Blake2bVkeyIndex.Remove(crypt.Blake2b(c.VerifyKey))
+				s.vkeyIndex.Remove(crypt.Blake2b(c.VerifyKey))
 				if c.Rate != nil {
 					c.Rate.Stop()
 				}
 			}
 			s.Clients.Delete(r.ID)
 		case "tasks":
-			if old, ok := s.Tasks.Load(r.ID); ok {
-				releaseClusterPassword(old.(*Tunnel))
+			if _, ok := s.Tasks.Load(r.ID); ok {
+				s.taskPasswords.release(r.ID)
+
 			}
 			s.Tasks.Delete(r.ID)
+			s.indexTunnel(r.ID)
 		case "hosts":
 			if old, ok := s.Hosts.Load(r.ID); ok {
-				HostIndex.Remove(old.(*Host).Host, r.ID)
+				s.hostIndex.Remove(old.(*Host).Host, r.ID)
+				s.routes.Delete(r.ID)
+
 			}
 			s.Hosts.Delete(r.ID)
+			s.indexHost(r.ID)
 		}
 		return
 	}
@@ -523,9 +510,10 @@ func (p *clusterPersistence) merge(s *JsonDb, r cluster.Record) {
 			c.LocalAddr = v.LocalAddr
 			c.Version = v.Version
 			c.LastOnlineTime = v.LastOnlineTime
-			c.InletFlow, c.ExportFlow = v.InletFlow, v.ExportFlow
+			c.InletFlow.Store(v.InletFlow.Load())
+			c.ExportFlow.Store(v.ExportFlow.Load())
 			c.Nodes = append([]ClusterNodeStatus(nil), v.Nodes...)
-			Blake2bVkeyIndex.Remove(crypt.Blake2b(v.VerifyKey))
+			s.vkeyIndex.Remove(crypt.Blake2b(v.VerifyKey))
 			v.RUnlock()
 		}
 		if c.ConnectionHistory == nil {
@@ -540,7 +528,7 @@ func (p *clusterPersistence) merge(s *JsonDb, r cluster.Record) {
 		c.Flow.MarkClient()
 		c.CompileSourceLists(acl.ScopeUser, clientOwner(c))
 		s.Clients.Store(c.Id, c)
-		Blake2bVkeyIndex.Add(crypt.Blake2b(c.VerifyKey), c.Id)
+		s.vkeyIndex.Add(crypt.Blake2b(c.VerifyKey), c.Id)
 		s.Tasks.Range(func(_, v any) bool {
 			t := v.(*Tunnel)
 			t.Lock()
@@ -585,12 +573,13 @@ func (p *clusterPersistence) merge(s *JsonDb, r cluster.Record) {
 				t.Flow = v.Flow
 			}
 			t.Flow.SetLimits(f.FlowLimit, f.TimeLimit)
-			t.RateLimits.adopt(&v.RateLimits)
-			releaseClusterPassword(v)
+			t.AdoptRuntime(v)
+			s.taskPasswords.release(v.Id)
 		}
 		normalizeTask(t)
-		_ = reserveTaskPassword(t, false)
+		_ = s.taskPasswords.reserve(t, false)
 		s.Tasks.Store(t.Id, t)
+		s.indexTunnel(t.Id)
 	case "hosts":
 		h := new(Host)
 		if json.Unmarshal(b, h) != nil {
@@ -618,12 +607,14 @@ func (p *clusterPersistence) merge(s *JsonDb, r cluster.Record) {
 				h.Flow = v.Flow
 			}
 			h.Flow.SetLimits(f.FlowLimit, f.TimeLimit)
-			h.RateLimits.adopt(&v.RateLimits)
-			HostIndex.Remove(v.Host, v.Id)
+			h.AdoptRuntime(v)
+			s.hostIndex.Remove(v.Host, v.Id)
 		}
 		h.CompileSourceLists(acl.ScopeUser, hostOwner(h))
 		s.Hosts.Store(h.Id, h)
-		HostIndex.Add(h.Host, h.Id)
+		s.hostIndex.Add(h.Host, h.Id)
+		s.indexHost(h.Id)
+		s.compileRoute(h)
 	case "global":
 		g := new(Glob)
 		if json.Unmarshal(b, g) != nil {
@@ -664,7 +655,9 @@ func ClusterCloneHost(h *Host) (*Host, error) {
 	return v, e
 }
 
-func ClusterOwns(node string) bool { return !ClusterEnabled() || node == "" || node == ClusterNode() }
+func (s *JsonDb) ClusterOwns(node string) bool {
+	return !s.ClusterEnabled() || node == "" || node == s.ClusterNode()
+}
 
 func ClusterRuntimeRows(db *JsonDb) []cluster.Runtime {
 	rows := []cluster.Runtime{}
@@ -678,7 +671,7 @@ func ClusterRuntimeRows(db *JsonDb) []cluster.Runtime {
 		c := v.(*Client)
 		c.RLock()
 		if c.Id > 0 {
-			add("clients", c.Id, map[string]any{"IsConnect": c.IsConnect, "Addr": c.Addr, "LocalAddr": c.LocalAddr, "Version": c.Version, "LastOnlineTime": c.LastOnlineTime, "ConnectionHistory": c.ConnectionHistory, "Flow": c.Flow, "InletFlow": c.InletFlow, "ExportFlow": c.ExportFlow})
+			add("clients", c.Id, map[string]any{"IsConnect": c.IsConnect, "Addr": c.Addr, "LocalAddr": c.LocalAddr, "Version": c.Version, "LastOnlineTime": c.LastOnlineTime, "ConnectionHistory": c.ConnectionHistory, "Flow": c.Flow, "InletFlow": c.InletFlow.Load(), "ExportFlow": c.ExportFlow.Load()})
 		}
 		c.RUnlock()
 		return true
@@ -686,7 +679,7 @@ func ClusterRuntimeRows(db *JsonDb) []cluster.Runtime {
 	db.Tasks.Range(func(_, v any) bool {
 		t := v.(*Tunnel)
 		t.RLock()
-		if !t.NoStore && ClusterOwns(t.Node) {
+		if !t.NoStore && db.ClusterOwns(t.Node) {
 			add("tasks", t.Id, map[string]any{"Flow": t.Flow, "RunStatus": t.RunStatus, "WaitingClient": t.WaitingClient, "AppliedRevision": t.AppliedRevision, "ApplyError": t.ApplyError})
 		}
 		t.RUnlock()
@@ -695,7 +688,7 @@ func ClusterRuntimeRows(db *JsonDb) []cluster.Runtime {
 	db.Hosts.Range(func(_, v any) bool {
 		h := v.(*Host)
 		h.RLock()
-		if !h.NoStore && ClusterOwns(h.Node) {
+		if !h.NoStore && db.ClusterOwns(h.Node) {
 			add("hosts", h.Id, map[string]any{"Flow": h.Flow, "AppliedRevision": h.AppliedRevision, "ApplyError": h.ApplyError})
 		}
 		h.RUnlock()
@@ -706,8 +699,8 @@ func ClusterRuntimeRows(db *JsonDb) []cluster.Runtime {
 	return rows
 }
 
-func ClusterRestoreRuntime() error {
-	p := clusterState
+func (s *JsonDb) ClusterRestoreRuntime() error {
+	p := s.clusterState
 	if p == nil {
 		return nil
 	}
@@ -715,7 +708,7 @@ func ClusterRestoreRuntime() error {
 	if err != nil {
 		return err
 	}
-	db := GetDb().JsonDb
+	db := s
 	for _, r := range rows {
 		if r.Node != p.node {
 			continue
@@ -760,8 +753,8 @@ func ClusterRestoreRuntime() error {
 	return nil
 }
 
-func ClusterRefreshRuntime() error {
-	p := clusterState
+func (s *JsonDb) ClusterRefreshRuntime() error {
+	p := s.clusterState
 	if p == nil {
 		return nil
 	}
@@ -769,7 +762,7 @@ func ClusterRefreshRuntime() error {
 	if err != nil {
 		return err
 	}
-	db := GetDb().JsonDb
+	db := s
 	statuses := map[int][]ClusterNodeStatus{}
 	for _, r := range rows {
 		if r.Kind == "clients" {
@@ -844,9 +837,17 @@ func ClusterConfigEqual(kind string, value any, r cluster.Record) bool {
 	return e == nil && bytes.Equal(canonicalRecord(cluster.Record{Data: b}).Data, canonicalRecord(r).Data)
 }
 
-func ClusterRecordSummary() string {
-	if clusterState == nil {
+func (s *JsonDb) ClusterRecordSummary() string {
+	if s.clusterState == nil {
 		return "disabled"
 	}
-	return fmt.Sprintf("node=%s", ClusterNode())
+	return fmt.Sprintf("node=%s", s.ClusterNode())
+}
+
+func normalizeHost(h *Host) {
+	if h.Location == "" {
+		h.Location = "/"
+	}
+	h.CertType = crypt.GetCertType(h.CertFile)
+	h.CertHash = crypt.FNV1a64(h.CertType, h.CertFile, h.KeyFile)
 }

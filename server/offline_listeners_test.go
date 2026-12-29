@@ -83,12 +83,14 @@ func TestOfflineIndependentListeners(t *testing.T) {
 		return
 	}
 	backend := &offlineBlockedBackend{reviewCommandBackend: &reviewCommandBackend{}}
-	if err := file.ConfigureCluster(backend, "a"); err != nil {
+	db := file.New(t.TempDir())
+	if err := db.JsonDb.ConfigureCluster(backend, "a"); err != nil {
 		t.Fatal(err)
 	}
-	db := file.GetDb()
+	srv := New(db, Config{CoreEntry: stubEntry{}, DisconnectTimeout: 30})
+	defer srv.Close()
 	db.JsonDb.RunPath = t.TempDir()
-	Bridge = bridge.NewTunnel(&RunList, 30)
+
 	c := &file.Client{Id: 71, Status: true, IsConnect: true, Cnf: &file.Config{}, Flow: &file.Flow{}}
 	db.JsonDb.Clients.Store(c.Id, c)
 	for i, mode := range []string{"tcp", "udp", "mixProxy", "socks5", "httpProxy", "tcpTrans", "file"} {
@@ -98,23 +100,23 @@ func TestOfflineIndependentListeners(t *testing.T) {
 				task.Target.TargetStr = "file://offline-fixture"
 			}
 			db.JsonDb.Tasks.Store(task.Id, task)
-			t.Cleanup(func() { closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id); Bridge.Client.Delete(c.Id) })
-			if err := AddTask(task); err != nil {
+			t.Cleanup(func() { srv.closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id); srv.bridge.Client.Delete(c.Id) })
+			if err := srv.AddTunnel(task); err != nil {
 				t.Fatal(err)
 			}
 			assertOfflinePort(t, task, true)
-			Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
-			reconcileOfflineListeners()
+			srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
+			srv.reconcileOfflineListeners()
 			assertOfflinePort(t, task, false)
-			Bridge.Client.Delete(c.Id)
-			reconcileOfflineListeners()
+			srv.bridge.Client.Delete(c.Id)
+			srv.reconcileOfflineListeners()
 			assertOfflinePort(t, task, true)
 			if !task.WaitingClient || task.RunStatus || task.ApplyError != "" || task.AppliedRevision != 9 {
 				t.Fatal("wrong waiting runtime")
 			}
-			Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("reconnected", "test", 0)))
+			srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("reconnected", "test", 0), bridge.Primary))
 			for n := 0; n < 4; n++ {
-				reconcileOfflineListeners()
+				srv.reconcileOfflineListeners()
 			}
 			assertOfflinePort(t, task, false)
 			if task.WaitingClient || !task.RunStatus || task.ApplyError != "" {
@@ -123,11 +125,11 @@ func TestOfflineIndependentListeners(t *testing.T) {
 			task.Lock()
 			task.Status = false
 			task.Unlock()
-			reconcileOfflineListeners()
-			Bridge.Client.Delete(c.Id)
-			reconcileOfflineListeners()
-			Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("again", "test", 0)))
-			reconcileOfflineListeners()
+			srv.reconcileOfflineListeners()
+			srv.bridge.Client.Delete(c.Id)
+			srv.reconcileOfflineListeners()
+			srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("again", "test", 0), bridge.Primary))
+			srv.reconcileOfflineListeners()
 			assertOfflinePort(t, task, true)
 			if task.WaitingClient {
 				t.Fatal("disabled task is waiting")
@@ -152,11 +154,11 @@ func TestOfflineIndependentListeners(t *testing.T) {
 	}
 	t.Run("disabled-global-local-proxy-requires-npc", func(t *testing.T) {
 		setLocalProxy(t, false)
-		Bridge.Client.Delete(c.Id)
+		srv.bridge.Client.Delete(c.Id)
 		task := &file.Tunnel{Id: 800, Node: "a", Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{LocalProxy: true, TargetStr: "127.0.0.1:9"}}
 		db.JsonDb.Tasks.Store(task.Id, task)
-		defer func() { closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
-		if err := AddTask(task); err != nil {
+		defer func() { srv.closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
+		if err := srv.AddTunnel(task); err != nil {
 			t.Fatal(err)
 		}
 		assertOfflinePort(t, task, true)
@@ -168,52 +170,52 @@ func TestOfflineIndependentListeners(t *testing.T) {
 	t.Run("local-and-owner-exceptions", func(t *testing.T) {
 		setLocalProxy(t, true)
 		defer setLocalProxy(t, false)
-		Bridge.Client.Delete(c.Id)
+		srv.bridge.Client.Delete(c.Id)
 		for i, mode := range []string{"tcp", "udp", "secret", "p2p"} {
 			task := &file.Tunnel{Id: 801 + i, Node: "a", Client: c, Mode: mode, Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{LocalProxy: mode == "tcp" || mode == "udp"}}
 			db.JsonDb.Tasks.Store(task.Id, task)
-			if err := AddTask(task); err != nil {
+			if err := srv.AddTunnel(task); err != nil {
 				t.Fatal(err)
 			}
-			reconcileOfflineListeners()
-			if _, ok := RunList.Load(task.Id); !ok {
+			srv.reconcileOfflineListeners()
+			if _, ok := srv.tasks.Load(task.Id); !ok {
 				t.Fatal("local/special task stopped")
 			}
 			if mode != "secret" && mode != "p2p" {
 				assertOfflinePort(t, task, false)
 			}
-			closeClusterTask(task.Id)
+			srv.closeClusterTask(task.Id)
 			db.JsonDb.Tasks.Delete(task.Id)
 		}
 		virtualFile := &file.Tunnel{Id: 810, Node: "a", Client: c, Mode: "file", Status: true, Port: 0, ServerIp: "127.0.0.1", Flow: &file.Flow{}, Target: &file.Target{TargetStr: "file://virtual-fixture"}}
 		db.JsonDb.Tasks.Store(virtualFile.Id, virtualFile)
-		if err := AddTask(virtualFile); err != nil {
+		if err := srv.AddTunnel(virtualFile); err != nil {
 			t.Fatal(err)
 		}
-		reconcileOfflineListeners()
-		if _, ok := RunList.Load(virtualFile.Id); !ok {
+		srv.reconcileOfflineListeners()
+		if _, ok := srv.tasks.Load(virtualFile.Id); !ok {
 			t.Fatal("port-zero file lifecycle changed")
 		}
-		closeClusterTask(virtualFile.Id)
+		srv.closeClusterTask(virtualFile.Id)
 		db.JsonDb.Tasks.Delete(virtualFile.Id)
 		for i, id := range []int{-1, 0} {
 			task := &file.Tunnel{Id: 811 + i, Node: "a", Client: &file.Client{Id: id, Cnf: &file.Config{}, Flow: &file.Flow{}}, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 			db.JsonDb.Tasks.Store(task.Id, task)
-			if err := AddTask(task); err != nil {
+			if err := srv.AddTunnel(task); err != nil {
 				t.Fatal(err)
 			}
-			reconcileOfflineListeners()
+			srv.reconcileOfflineListeners()
 			assertOfflinePort(t, task, false)
-			closeClusterTask(task.Id)
+			srv.closeClusterTask(task.Id)
 			db.JsonDb.Tasks.Delete(task.Id)
 		}
 		foreign := &file.Tunnel{Id: 820, Node: "b", Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 		db.JsonDb.Tasks.Store(foreign.Id, foreign)
-		Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
-		if err := AddTask(foreign); err != nil {
+		srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
+		if err := srv.AddTunnel(foreign); err != nil {
 			t.Fatal(err)
 		}
-		reconcileOfflineListeners()
+		srv.reconcileOfflineListeners()
 		assertOfflinePort(t, foreign, true)
 		if foreign.WaitingClient {
 			t.Fatal("foreign runtime mutated")
@@ -223,15 +225,15 @@ func TestOfflineIndependentListeners(t *testing.T) {
 	t.Run("database-stall-and-stale-deleted-task", func(t *testing.T) {
 		task := &file.Tunnel{Id: 830, Node: "a", Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 		db.JsonDb.Tasks.Store(task.Id, task)
-		if err := AddTask(task); err != nil {
+		if err := srv.AddTunnel(task); err != nil {
 			t.Fatal(err)
 		}
 		entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		go func() { file.ClusterWithLock(func() error { close(entered); <-release; return nil }); close(done) }()
+		go func() { db.JsonDb.ClusterWithLock(func() error { close(entered); <-release; return nil }); close(done) }()
 		<-entered
-		Bridge.Client.Delete(c.Id)
+		srv.bridge.Client.Delete(c.Id)
 		reconciled := make(chan struct{})
-		go func() { reconcileOfflineListeners(); close(reconciled) }()
+		go func() { srv.reconcileOfflineListeners(); close(reconciled) }()
 		select {
 		case <-reconciled:
 		case <-time.After(time.Second):
@@ -243,10 +245,10 @@ func TestOfflineIndependentListeners(t *testing.T) {
 		close(release)
 		<-done
 		db.JsonDb.Tasks.Delete(task.Id)
-		Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("new", "test", 0)))
-		applyClusterTask(task)
+		srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("new", "test", 0), bridge.Primary))
+		srv.applyClusterTask(task)
 		assertOfflinePort(t, task, true)
-		closeClusterTask(task.Id)
+		srv.closeClusterTask(task.Id)
 	})
 	t.Run("concurrent-reconnect-and-start", func(t *testing.T) {
 		task := &file.Tunnel{Id: 840, Node: "a", Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
@@ -256,72 +258,72 @@ func TestOfflineIndependentListeners(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 30; i++ {
-				Bridge.Client.Delete(c.Id)
-				reconcileOfflineListeners()
-				Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("new", "test", 0)))
-				reconcileOfflineListeners()
+				srv.bridge.Client.Delete(c.Id)
+				srv.reconcileOfflineListeners()
+				srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("new", "test", 0), bridge.Primary))
+				srv.reconcileOfflineListeners()
 			}
 		}()
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 60; i++ {
-				if err := AddTask(task); err != nil {
+				if err := srv.AddTunnel(task); err != nil {
 					t.Error(err)
 				}
 			}
 		}()
 		wg.Wait()
-		reconcileOfflineListeners()
+		srv.reconcileOfflineListeners()
 		assertOfflinePort(t, task, false)
-		closeClusterTask(task.Id)
+		srv.closeClusterTask(task.Id)
 		db.JsonDb.Tasks.Delete(task.Id)
 	})
 
 	t.Run("bind-failure-is-not-waiting", func(t *testing.T) {
-		Bridge.Client.Delete(c.Id)
+		srv.bridge.Client.Delete(c.Id)
 		occupied, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		task := &file.Tunnel{Id: 850, Node: "a", Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: occupied.Addr().(*net.TCPAddr).Port, Flow: &file.Flow{}, Target: &file.Target{}}
 		db.JsonDb.Tasks.Store(task.Id, task)
-		defer func() { occupied.Close(); closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
-		if err := AddTask(task); err != nil {
+		defer func() { occupied.Close(); srv.closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
+		if err := srv.AddTunnel(task); err != nil {
 			t.Fatal("offline task attempted to bind")
 		}
-		Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
-		if err := AddTask(task); err == nil {
+		srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
+		if err := srv.AddTunnel(task); err == nil {
 			t.Fatal("occupied port accepted")
 		}
 		if task.WaitingClient || task.ApplyError == "" {
 			t.Fatal("bind failure incorrectly represented as waiting")
 		}
 		occupied.Close()
-		reconcileOfflineListeners()
+		srv.reconcileOfflineListeners()
 		assertOfflinePort(t, task, false)
 	})
 	t.Run("nostore-waiting-manual-disable", func(t *testing.T) {
-		Bridge.Client.Delete(c.Id)
+		srv.bridge.Client.Delete(c.Id)
 		task := &file.Tunnel{Id: 855, Node: "a", NoStore: true, Client: c, Mode: "tcp", ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 		if err := db.NewTask(task); err != nil {
 			t.Fatal(err)
 		}
-		if err := StartTask(task.Id); err != nil {
+		if err := srv.StartTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
 		if !task.WaitingClient {
 			t.Fatal("NoStore offline startup not waiting")
 		}
-		if err := StopServer(task.Id); err != nil {
+		if err := srv.StopTunnel(task.Id); err != nil {
 			t.Fatalf("disable waiting task: %v", err)
 		}
-		Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("new", "test", 0)))
-		reconcileOfflineListeners()
+		srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("new", "test", 0), bridge.Primary))
+		srv.reconcileOfflineListeners()
 		assertOfflinePort(t, task, true)
 		if task.Status || task.WaitingClient {
 			t.Fatal("disabled NoStore task revived")
 		}
-		if err := DelTask(task.Id); err != nil {
+		if err := srv.DeleteTunnel(task.Id); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -333,12 +335,12 @@ func TestOfflineIndependentListeners(t *testing.T) {
 			start := make(chan struct{})
 			var wg sync.WaitGroup
 			wg.Add(2)
-			go func() { defer wg.Done(); <-start; AddTask(task) }()
-			go func() { defer wg.Done(); <-start; DelTask(task.Id) }()
+			go func() { defer wg.Done(); <-start; srv.AddTunnel(task) }()
+			go func() { defer wg.Done(); <-start; srv.DeleteTunnel(task.Id) }()
 			close(start)
 			wg.Wait()
-			_, running := RunList.Load(task.Id)
-			closeClusterTask(task.Id)
+			_, running := srv.tasks.Load(task.Id)
+			srv.closeClusterTask(task.Id)
 			if running {
 				t.Fatal("deleted NoStore task retained a listener after reconnect")
 			}
@@ -346,8 +348,8 @@ func TestOfflineIndependentListeners(t *testing.T) {
 	})
 
 	t.Run("committed-configuration-races", func(t *testing.T) {
-		file.SetClusterHooks(clusterTaskHooks())
-		defer file.SetClusterHooks(file.ClusterHooks{})
+		db.JsonDb.SetClusterHooks(srv.clusterTaskHooks())
+		defer db.JsonDb.SetClusterHooks(file.ClusterHooks{})
 		task := &file.Tunnel{Id: 860, Node: "a", Client: c, Mode: "tcp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 		if err := db.NewTask(task); err != nil {
 			t.Fatal(err)
@@ -357,7 +359,7 @@ func TestOfflineIndependentListeners(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 80; i++ {
-				reconcileOfflineListeners()
+				srv.reconcileOfflineListeners()
 			}
 		}()
 		for i := 0; i < 40; i++ {
@@ -367,7 +369,7 @@ func TestOfflineIndependentListeners(t *testing.T) {
 			if err := db.UpdateTask(next); err != nil {
 				t.Fatal(err)
 			}
-			if err := AddTask(current); err != nil {
+			if err := srv.AddTunnel(current); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -376,7 +378,7 @@ func TestOfflineIndependentListeners(t *testing.T) {
 		if current.Status {
 			t.Fatal("last disabled configuration lost")
 		}
-		reconcileOfflineListeners()
+		srv.reconcileOfflineListeners()
 		assertOfflinePort(t, current, true)
 		next := current.Clone()
 		next.Status = true
@@ -391,21 +393,21 @@ func TestOfflineIndependentListeners(t *testing.T) {
 		if err := db.DelTask(task.Id); err != nil {
 			t.Fatal(err)
 		}
-		applyClusterTask(current)
-		reconcileOfflineListeners()
+		srv.applyClusterTask(current)
+		srv.reconcileOfflineListeners()
 		assertOfflinePort(t, current, true)
 	})
 	t.Run("worker-continues-during-database-failure", func(t *testing.T) {
 		task := &file.Tunnel{Id: 870, Node: "a", Client: c, Mode: "udp", Status: true, ServerIp: "127.0.0.1", Port: offlinePort(t), Flow: &file.Flow{}, Target: &file.Target{}}
 		db.JsonDb.Tasks.Store(task.Id, task)
-		if err := AddTask(task); err != nil {
+		if err := srv.AddTunnel(task); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
+		defer func() { srv.closeClusterTask(task.Id); db.JsonDb.Tasks.Delete(task.Id) }()
 		backend.entered = make(chan struct{})
 		backend.release = make(chan struct{})
 		done := make(chan error, 1)
-		go func() { done <- file.ClusterSync() }()
+		go func() { done <- db.JsonDb.ClusterSync() }()
 		<-backend.entered
 		defer func() {
 			close(backend.release)
@@ -413,8 +415,8 @@ func TestOfflineIndependentListeners(t *testing.T) {
 				t.Error("expected unavailable snapshot")
 			}
 		}()
-		startOfflineListenerWorker()
-		Bridge.Client.Delete(c.Id)
+		srv.goWork("offline test", srv.offlineWorker)
+		srv.bridge.Client.Delete(c.Id)
 		waitFor := func(closed bool) {
 			t.Helper()
 			deadline := time.Now().Add(2500 * time.Millisecond)
@@ -431,7 +433,7 @@ func TestOfflineIndependentListeners(t *testing.T) {
 			t.Fatalf("worker did not reach closed=%v during blocked database request", closed)
 		}
 		waitFor(true)
-		Bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0)))
+		srv.bridge.Client.Store(c.Id, bridge.NewClient(c.Id, bridge.NewNode("online", "test", 0), bridge.Primary))
 		waitFor(false)
 	})
 

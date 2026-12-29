@@ -1,34 +1,41 @@
 package service
 
 import (
-	"errors"
+	"fmt"
+	"html"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/auth"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/textutil"
 )
 
 type IndexService interface {
-	DashboardData(force bool) map[string]interface{}
-	ListTunnels(TunnelListInput) ([]*file.Tunnel, int)
-	AddTunnel(AddTunnelInput) (TunnelMutation, error)
-	GetTunnel(id int) (*file.Tunnel, error)
-	EditTunnel(EditTunnelInput) (TunnelMutation, error)
+	SaveTunnelLaunchForm(id int, form string) error
+	DashboardData(force bool) map[string]any
+	SuggestCert(host string, excludeID, clientID int) *CertSuggestion
+	ListTunnels(TunnelListInput) ([]*model.Tunnel, int)
+	ServiceAvailable(client int, target string) bool
+	AddTunnel(TunnelInput) (TunnelMutation, error)
+	AddTunnels(TunnelInput) ([]TunnelMutation, error)
+	GetTunnel(id int) (*model.Tunnel, error)
+	EditTunnel(TunnelInput) (TunnelMutation, error)
 	StopTunnel(id int, mode string) error
 	DeleteTunnel(id int) error
 	StartTunnel(id int, mode string) error
 	ClearTunnel(id int, mode string) error
-	ListHosts(HostListInput) ([]*file.Host, int)
-	GetHost(id int) (*file.Host, error)
+	ListHosts(HostListInput) ([]*model.Host, int)
+	GetHost(id int) (*model.Host, error)
 	DeleteHost(id int) error
 	StartHost(id int, mode string) error
 	StopHost(id int, mode string) error
 	ClearHost(id int, mode string) error
-	AddHost(AddHostInput) (HostMutation, error)
-	EditHost(EditHostInput) (HostMutation, error)
+	AddHost(HostInput) (HostMutation, error)
+	EditHost(HostInput) (HostMutation, error)
 }
 
 type DefaultIndexService struct {
@@ -59,6 +66,9 @@ type TunnelMutation struct {
 	ID       int
 	ClientID int
 	Mode     string
+	// OpenProxy is set when the saved tunnel is a proxy that anyone who
+	// reaches its port can use. It is a warning; the tunnel is saved.
+	OpenProxy bool
 }
 
 type HostMutation struct {
@@ -67,248 +77,183 @@ type HostMutation struct {
 	ClientID int
 }
 
-type AddTunnelInput struct {
-	Node           string
-	ClientID       int
-	Port           int
-	ServerIP       string
-	Mode           string
-	TargetType     string
-	Target         string
-	ProxyProtocol  int
-	Auth           string
-	Remark         string
-	Password       string
-	LocalPath      string
-	StripPre       string
-	DestACLMode    int
-	DestACLRules   string
-	Access         AccessListInput
-	MaxConn        int
-	UploadLimit    int // KB/s; zero means unlimited
-	DownloadLimit  int // KB/s; zero means unlimited
-	FlowLimit      int64
-	TimeLimit      string
-	IsAdmin        bool
-	AllowUserLocal bool
-	LocalProxy     bool
-	EnableHTTP     bool
-	EnableSocks5   bool
-}
-
-type EditTunnelInput struct {
+// TunnelInput is a submitted tunnel. ID and ResetFlow are only read when an
+// existing tunnel is edited.
+type TunnelInput struct {
+	Node             string
 	ExpectedRevision int64
 	ID               int
 	ClientID         int
-	Port             int
-	ServerIP         string
-	Mode             string
-	TargetType       string
-	Target           string
-	ProxyProtocol    int
-	Auth             string
-	Remark           string
-	Password         string
-	LocalPath        string
-	StripPre         string
-	DestACLMode      int
-	DestACLRules     string
-	Access           AccessListInput
-	MaxConn          int
-	UploadLimit      int // KB/s; zero means unlimited
-	DownloadLimit    int // KB/s; zero means unlimited
-	FlowLimit        int64
-	TimeLimit        string
 	IsAdmin          bool
 	AllowUserLocal   bool
-	LocalProxy       bool
-	EnableHTTP       bool
-	EnableSocks5     bool
 	ResetFlow        bool
+	Access           AccessListInput
+	// PortSpec is the port field as submitted when adding; a range such as
+	// 8000-8100,9000 opens one tunnel per port (AddTunnels). Empty or a
+	// plain value is the single port Tunnel.Port holds.
+	PortSpec string
+	// PortRangeMax limits the ports one PortSpec may expand to; 0 for no limit.
+	PortRangeMax int
+	// Tunnel holds the values of model.TunnelSettings as submitted.
+	Tunnel *model.Tunnel
 }
 
-type AddHostInput struct {
-	Node           string
-	ClientID       int
-	Host           string
-	Target         string
-	ProxyProtocol  int
-	Auth           string
-	Header         string
-	RespHeader     string
-	HostChange     string
-	Remark         string
-	Location       string
-	PathRewrite    string
-	RedirectURL    string
-	Access         AccessListInput
-	UploadLimit    int // KB/s; zero means unlimited
-	DownloadLimit  int // KB/s; zero means unlimited
-	FlowLimit      int64
-	TimeLimit      string
-	Scheme         string
-	KeyFile        string
-	CertFile       string
-	IsAdmin        bool
-	AllowUserLocal bool
-	LocalProxy     bool
-	HTTPSJustProxy bool
-	TLSOffload     bool
-	AutoSSL        bool
-	AutoHTTPS      bool
-	AutoCORS       bool
-	CompatMode     bool
-	TargetIsHTTPS  bool
-}
-
-type EditHostInput struct {
+// HostInput is a submitted host, as TunnelInput is a tunnel.
+type HostInput struct {
+	Node             string
 	ExpectedRevision int64
 	ID               int
 	ClientID         int
-	Host             string
-	Target           string
-	ProxyProtocol    int
-	Auth             string
-	Header           string
-	RespHeader       string
-	HostChange       string
-	Remark           string
-	Location         string
-	PathRewrite      string
-	RedirectURL      string
-	Access           AccessListInput
-	UploadLimit      int // KB/s; zero means unlimited
-	DownloadLimit    int // KB/s; zero means unlimited
-	FlowLimit        int64
-	TimeLimit        string
-	Scheme           string
-	KeyFile          string
-	CertFile         string
 	IsAdmin          bool
 	AllowUserLocal   bool
-	LocalProxy       bool
 	ResetFlow        bool
-	HTTPSJustProxy   bool
-	TLSOffload       bool
-	AutoSSL          bool
-	AutoHTTPS        bool
-	AutoCORS         bool
-	CompatMode       bool
-	TargetIsHTTPS    bool
+	Access           AccessListInput
+	// Host holds the values of model.HostSettings as submitted.
+	Host *model.Host
 }
 
-func (s DefaultIndexService) DashboardData(force bool) map[string]interface{} {
-	return s.runtime().DashboardData(force)
+func (in TunnelInput) form() *model.Tunnel {
+	if in.Tunnel == nil {
+		return new(model.Tunnel)
+	}
+	return in.Tunnel
 }
 
-func (s DefaultIndexService) ListTunnels(input TunnelListInput) ([]*file.Tunnel, int) {
-	return s.runtime().ListTunnels(input.Offset, input.Limit, input.Type, input.ClientID, input.Search, input.Sort, input.Order)
+func (in HostInput) form() *model.Host {
+	if in.Host == nil {
+		return new(model.Host)
+	}
+	return in.Host
 }
 
-func (s DefaultIndexService) AddTunnel(input AddTunnelInput) (TunnelMutation, error) {
+func (s DefaultIndexService) DashboardData(force bool) map[string]any {
+	return s.Backend.Runtime.DashboardData(force)
+}
+
+func (s DefaultIndexService) ListTunnels(input TunnelListInput) ([]*model.Tunnel, int) {
+	return s.Backend.Runtime.ListTunnels(input.Offset, input.Limit, input.Type, input.ClientID, input.Search, input.Sort, input.Order)
+}
+
+// SaveTunnelLaunchForm stores the start command form of a point-to-point
+// tunnel; empty removes it.
+func (s DefaultIndexService) SaveTunnelLaunchForm(id int, form string) error {
+	if len(form) > MaxLaunchForm {
+		return ErrLaunchFormTooLarge
+	}
+	tunnel, err := s.Backend.Repository.GetTunnel(id)
+	if err != nil {
+		return err
+	}
+	if tunnel.View().Mode != "secret" {
+		return ErrTunnelNotFound
+	}
+	tunnel.LaunchForm = form
+	return s.Backend.Repository.SaveTunnel(tunnel)
+}
+
+func (s DefaultIndexService) AddTunnel(input TunnelInput) (TunnelMutation, error) {
+	tunnel, err := s.prepareTunnel(input)
+	if err != nil {
+		return TunnelMutation{}, err
+	}
+	if err := s.createTunnel(tunnel); err != nil {
+		return TunnelMutation{}, err
+	}
+	return TunnelMutation{ID: tunnel.Id, ClientID: input.ClientID, Mode: tunnel.Mode, OpenProxy: s.openProxy(tunnel)}, nil
+}
+
+// prepareTunnel builds the tunnel of a submitted form and runs every check
+// adding applies, without storing or starting it.
+func (s DefaultIndexService) prepareTunnel(input TunnelInput) (*model.Tunnel, error) {
 	lists, err := input.Access.validate(acl.ScopeUser)
 	if err != nil {
-		return TunnelMutation{}, err
+		return nil, err
 	}
-	destRules, err := normalizeDestRules(input.DestACLRules)
+	form := input.form()
+	destRules, err := normalizeDestRules(form.DestAclRules)
 	if err != nil {
-		return TunnelMutation{}, err
+		return nil, err
 	}
-	node, err := newResourceNode(input.Node)
+	node, err := s.Backend.newResourceNode(input.Node)
 	if err != nil {
-		return TunnelMutation{}, err
+		return nil, err
 	}
-	id := s.repo().NextTunnelID()
-	tunnel := &file.Tunnel{
-		Node:       node,
-		Port:       input.Port,
-		ServerIp:   input.ServerIP,
-		Mode:       input.Mode,
-		TargetType: input.TargetType,
-		Target: &file.Target{
-			TargetStr:     sanitizeBridgeTarget(input.Target, input.IsAdmin, ""),
-			ProxyProtocol: input.ProxyProtocol,
-			LocalProxy:    localProxyEnabled(input.ClientID, input.LocalProxy, input.AllowUserLocal),
-		},
-		UserAuth: &file.MultiAccount{
-			Content:    input.Auth,
-			AccountMap: common.DealMultiUser(input.Auth),
-		},
-		Id:           id,
-		Status:       true,
-		Remark:       input.Remark,
-		Password:     input.Password,
-		LocalPath:    input.LocalPath,
-		StripPre:     input.StripPre,
-		HttpProxy:    input.EnableHTTP,
-		Socks5Proxy:  input.EnableSocks5,
-		DestAclMode:  normalizeACLMode(input.DestACLMode),
-		DestAclRules: destRules,
-		Flow: &file.Flow{
-			FlowLimit: input.FlowLimit,
-			TimeLimit: common.GetTimeNoErrByStr(input.TimeLimit),
-		},
+	id := s.Backend.Repository.NextTunnelID()
+	flowLimit, timeLimit := formFlowLimits(form.Flow)
+	tunnel := &model.Tunnel{Node: node,
+		Port:   form.Port,
+		Mode:   form.Mode,
+		Id:     id,
+		Status: true,
+		Flow:   &model.Flow{FlowLimit: flowLimit, TimeLimit: timeLimit},
 	}
-
-	tunnel.SetMaxConn(input.MaxConn)
-	tunnel.SetRateLimits(input.UploadLimit, input.DownloadLimit)
+	applyTunnelForm(tunnel, form, input, input.ClientID, "", destRules)
 	lists.applyTo(&tunnel.SourceLists, "tunnel "+strconv.Itoa(id))
 
+	if err := s.checkServiceTarget(tunnel, input.ClientID); err != nil {
+		return nil, err
+	}
 	if _, err := s.resolveTunnelPort(tunnel); err != nil {
-		return TunnelMutation{}, err
+		return nil, err
 	}
 
-	client, err := s.repo().GetClient(input.ClientID)
+	client, err := s.Backend.Repository.GetClient(input.ClientID)
 	if err != nil {
-		return TunnelMutation{}, ErrClientNotFound
+		return nil, ErrClientNotFound
+	}
+	if !webTunnelMode(form.Mode) {
+		return nil, fmt.Errorf("%w: %q", ErrTunnelModeInvalid, form.Mode)
 	}
 	tunnel.Client = client
-	if tunnel.Client.MaxTunnelNum != 0 && tunnel.Client.GetTunnelNum() >= tunnel.Client.MaxTunnelNum {
-		return TunnelMutation{}, ErrTunnelLimitExceeded
+	if tunnel.Client.MaxTunnelNum != 0 && s.Backend.Repository.ClientEntryCount(tunnel.Client) >= tunnel.Client.MaxTunnelNum {
+		return nil, ErrTunnelLimitExceeded
 	}
-
-	if err := s.repo().CreateTunnel(tunnel); err != nil {
-		return TunnelMutation{}, err
-	}
-	if !file.ClusterEnabled() {
-		if err := s.runtime().AddTunnel(tunnel); err != nil {
-			_ = s.repo().DeleteTunnelRecord(tunnel.Id)
-			return TunnelMutation{}, normalizeRuntimeError(err)
-		}
-
-	}
-	return TunnelMutation{ID: tunnel.Id, ClientID: input.ClientID, Mode: tunnel.Mode}, nil
+	return tunnel, nil
 }
 
-func (s DefaultIndexService) GetTunnel(id int) (*file.Tunnel, error) {
-	tunnel, err := s.repo().GetTunnel(id)
+// createTunnel stores and starts a prepared tunnel; a tunnel that cannot
+// start is not kept.
+func (s DefaultIndexService) createTunnel(tunnel *model.Tunnel) error {
+	if err := s.Backend.Repository.CreateTunnel(tunnel); err != nil {
+		return err
+	}
+	if s.Backend.ClusterEnabled() {
+		return nil
+	}
+	if err := s.Backend.Runtime.AddTunnel(tunnel); err != nil {
+		_ = s.Backend.Repository.DeleteTunnelRecord(tunnel.Id)
+		return normalizeRuntimeError(err)
+	}
+	return nil
+}
+
+func (s DefaultIndexService) GetTunnel(id int) (*model.Tunnel, error) {
+	tunnel, err := s.Backend.Repository.GetTunnel(id)
 	if err != nil {
 		return nil, ErrTunnelNotFound
 	}
 	return tunnel, nil
 }
 
-func (s DefaultIndexService) EditTunnel(input EditTunnelInput) (TunnelMutation, error) {
+func (s DefaultIndexService) EditTunnel(input TunnelInput) (TunnelMutation, error) {
 	lists, err := input.Access.validate(acl.ScopeUser)
 	if err != nil {
 		return TunnelMutation{}, err
 	}
-	destRules, err := normalizeDestRules(input.DestACLRules)
+	form := input.form()
+	destRules, err := normalizeDestRules(form.DestAclRules)
 	if err != nil {
 		return TunnelMutation{}, err
 	}
-	stored, err := s.repo().GetTunnel(input.ID)
+	stored, err := s.Backend.Repository.GetTunnel(input.ID)
 	if err != nil {
 		return TunnelMutation{}, ErrTunnelNotFound
 	}
-	if err := checkClusterRevision(input.ExpectedRevision, stored.Revision); err != nil {
+	// Edit a copy so that a rejected save leaves the stored task untouched.
+	if err := s.Backend.checkClusterRevision(input.ExpectedRevision, stored.Revision); err != nil {
 		return TunnelMutation{}, err
 	}
-	// Edit a copy so that a rejected save leaves the stored task untouched.
-	tunnel := stored
-	if !file.ClusterEnabled() {
-		tunnel = stored.Clone()
-	}
+	tunnel := stored.Clone()
 
 	client, err := s.editTargetClient(tunnel.Client, input.ClientID)
 	if err != nil {
@@ -316,16 +261,17 @@ func (s DefaultIndexService) EditTunnel(input EditTunnelInput) (TunnelMutation, 
 	}
 	tunnel.Client = client
 
-	desiredMode := input.Mode
+	desiredMode := form.Mode
 	if desiredMode == "" {
 		desiredMode = tunnel.Mode
+	} else if !webTunnelMode(desiredMode) {
+		return TunnelMutation{}, fmt.Errorf("%w: %q", ErrTunnelModeInvalid, desiredMode)
 	}
-	probe := &file.Tunnel{
-		Node:        tunnel.Node,
-		Port:        input.Port,
+	probe := &model.Tunnel{Node: tunnel.Node,
+		Port:        form.Port,
 		Mode:        desiredMode,
-		HttpProxy:   input.EnableHTTP,
-		Socks5Proxy: input.EnableSocks5,
+		HttpProxy:   form.HttpProxy,
+		Socks5Proxy: form.Socks5Proxy,
 	}
 	if probe.Port <= 0 {
 		probe.Port = tunnel.Port
@@ -342,71 +288,127 @@ func (s DefaultIndexService) EditTunnel(input EditTunnelInput) (TunnelMutation, 
 	}
 
 	tunnel.Port = probe.Port
-	tunnel.ServerIp = input.ServerIP
 	tunnel.Mode = desiredMode
-	tunnel.TargetType = input.TargetType
-	tunnel.Target = &file.Target{
-		TargetStr:     sanitizeBridgeTarget(input.Target, input.IsAdmin, targetFallback),
-		ProxyProtocol: input.ProxyProtocol,
-		LocalProxy:    localProxyEnabled(client.Id, input.LocalProxy, input.AllowUserLocal),
-	}
-	tunnel.UserAuth = &file.MultiAccount{Content: input.Auth, AccountMap: common.DealMultiUser(input.Auth)}
-	tunnel.Password = input.Password
-	tunnel.LocalPath = input.LocalPath
-	tunnel.StripPre = input.StripPre
-	tunnel.HttpProxy = input.EnableHTTP
-	tunnel.Socks5Proxy = input.EnableSocks5
-	tunnel.DestAclMode = normalizeACLMode(input.DestACLMode)
-	tunnel.DestAclRules = destRules
-	lists.applyTo(&tunnel.SourceLists, "tunnel "+strconv.Itoa(tunnel.Id))
-	tunnel.Remark = input.Remark
-	tunnel.SetMaxConn(input.MaxConn)
-	tunnel.SetRateLimits(input.UploadLimit, input.DownloadLimit)
-	tunnel.Flow.SetLimits(input.FlowLimit, common.GetTimeNoErrByStr(input.TimeLimit))
-	if input.ResetFlow && !file.ClusterEnabled() {
-		tunnel.Flow.ResetTraffic()
-	}
-
-	if err := s.repo().SaveTunnel(tunnel); err != nil {
+	applyTunnelForm(tunnel, form, input, client.Id, targetFallback, destRules)
+	if err := s.checkServiceTarget(tunnel, client.Id); err != nil {
 		return TunnelMutation{}, err
 	}
-	if file.ClusterEnabled() {
+	lists.applyTo(&tunnel.SourceLists, "tunnel "+strconv.Itoa(tunnel.Id))
+	tunnel.Flow.SetLimits(formFlowLimits(form.Flow))
+
+	if err := s.Backend.Repository.SaveTunnel(tunnel); err != nil {
+		return TunnelMutation{}, err
+	}
+	if s.Backend.ClusterEnabled() {
 		result := TunnelMutation{ID: tunnel.Id, ClientID: client.Id, Mode: tunnel.Mode, MutationResult: committedMutation(tunnel.Revision)}
 		if input.ResetFlow {
-			id, err := queueResourceCommand(tunnel.Node, "reset_flow", "tasks", tunnel.Id)
-			result.MutationResult, err = result.MutationResult.withCommand(id, err)
-			return result, err
+			result.MutationResult, err = result.withCommand(s.Backend.queueResourceCommand(tunnel.Node, "reset_flow", "tasks", tunnel.Id))
 		}
-		return result, nil
+		return result, err
 	}
-	if err := s.runtime().StopTunnel(tunnel.Id); err != nil && !isTaskNotRunning(err) {
+	if input.ResetFlow {
+		tunnel.Flow.ResetTraffic()
+	}
+	if err := s.Backend.Runtime.StopTunnel(tunnel.Id); err != nil && !isTaskNotRunning(err) {
 		return TunnelMutation{}, err
 	}
-	if err := s.runtime().StartTunnel(tunnel.Id); err != nil {
+	if err := s.Backend.Runtime.StartTunnel(tunnel.Id); err != nil {
 		return TunnelMutation{}, normalizeRuntimeError(err)
 	}
 
-	return TunnelMutation{ID: tunnel.Id, ClientID: client.Id, Mode: tunnel.Mode}, nil
+	return TunnelMutation{ID: tunnel.Id, ClientID: client.Id, Mode: tunnel.Mode, OpenProxy: s.openProxy(tunnel)}, nil
+}
+
+// openProxy reports whether the saved tunnel is an open proxy (D171: the
+// check of the new design; here it warns and never refuses).
+func (s DefaultIndexService) openProxy(t *model.Tunnel) bool {
+	return t.OpenProxy(t.Client, s.Backend.Repository.GetGlobal())
+}
+
+// applyTunnelForm sets on tunnel the settings of the submitted form other
+// than its port, mode and flow limits, which adding and editing decide
+// differently. clientID is the owner the tunnel gets, fallback the target
+// kept for a target the user may not set and destRules the checked
+// destination list.
+func applyTunnelForm(tunnel, form *model.Tunnel, input TunnelInput, clientID int, fallback, destRules string) {
+	model.CopyFormSettings(model.TunnelSettings, tunnel, form)
+	tunnel.Compress = model.NormalizeCompress(form.Compress)
+	tunnel.Target = formTarget(form.Target, input.IsAdmin, input.AllowUserLocal, clientID, fallback)
+	tunnel.UserAuth = formAccounts(form.UserAuth)
+	tunnel.DestAclMode = normalizeACLMode(form.DestAclMode)
+	tunnel.DestAclRules = destRules
+	tunnel.SetHealthCheck(formHealthCheck(form.HealthConfig))
+	tunnel.SetMaxConn(form.MaxConn)
+	tunnel.SetRateLimits(form.UploadLimit, form.DownloadLimit)
+}
+
+// applyHostForm sets on host the settings of the submitted form other than
+// its target and flow limits, which adding and editing set differently.
+func applyHostForm(host, form *model.Host) {
+	host.Modify(func(h *model.Host) {
+		model.CopyFormSettings(model.HostSettings, h, form)
+		h.Compress = model.NormalizeCompress(form.Compress)
+		h.Scheme = normalizeScheme(form.Scheme)
+		h.UserAuth = formAccounts(form.UserAuth)
+	})
+	host.SetHealthCheck(formHealthCheck(form.HealthConfig))
+	host.SetMaxConn(form.MaxConn)
+	host.SetRateLimits(form.UploadLimit, form.DownloadLimit)
+}
+
+// formTarget is the target of a submitted entry of the client clientID.
+func formTarget(t *model.Target, isAdmin, allowLocal bool, clientID int, fallback string) *model.Target {
+	if t == nil {
+		t = new(model.Target)
+	}
+	return &model.Target{
+		TargetStr:         sanitizeBridgeTarget(t.TargetStr, isAdmin, fallback),
+		ProxyProtocol:     t.ProxyProtocol,
+		ProxyProtocolEach: t.ProxyProtocolEach,
+		LocalProxy:        localProxyEnabled(clientID, t.LocalProxy, allowLocal),
+	}
+}
+
+func formAccounts(a *model.MultiAccount) *model.MultiAccount {
+	var content string
+	if a != nil {
+		content = a.Content
+	}
+	return &model.MultiAccount{Content: content, AccountMap: auth.DealMultiUser(content)}
+}
+
+func formHealthCheck(h *model.HealthCheck) model.HealthCheck {
+	if h == nil {
+		return model.HealthCheck{}
+	}
+	return *h
+}
+
+func formFlowLimits(f *model.Flow) (int64, time.Time) {
+	if f == nil {
+		return 0, time.Time{}
+	}
+	return f.FlowLimit, f.TimeLimit
 }
 
 // editTargetClient returns the client an edited tunnel or host belongs to.
 // A zero clientID keeps the current client; moving to another client
 // applies the same tunnel count limit as creation.
-func (s DefaultIndexService) editTargetClient(current *file.Client, clientID int) (*file.Client, error) {
+func (s DefaultIndexService) editTargetClient(current *model.Client, clientID int) (*model.Client, error) {
 	if clientID == 0 {
 		if current == nil {
 			return nil, ErrClientNotFound
 		}
 		return current, nil
 	}
-	client, err := s.repo().GetClient(clientID)
+	client, err := s.Backend.Repository.GetClient(clientID)
 	if err != nil {
 		return nil, ErrClientNotFound
 	}
 	if current != nil && current.Id == client.Id {
 		return client, nil
 	}
-	if client.MaxTunnelNum != 0 && client.GetTunnelNum() >= client.MaxTunnelNum {
+	if client.MaxTunnelNum != 0 && s.Backend.Repository.ClientEntryCount(client) >= client.MaxTunnelNum {
 		return nil, ErrTunnelLimitExceeded
 	}
 	return client, nil
@@ -414,42 +416,41 @@ func (s DefaultIndexService) editTargetClient(current *file.Client, clientID int
 
 func (s DefaultIndexService) StopTunnel(id int, mode string) error {
 	if mode != "" {
-		return changeTunnelStatus(id, mode, "stop")
+		return changeTunnelStatus(s.Backend.Repository, id, mode, "stop")
 	}
-	if err := s.runtime().StopTunnel(id); err != nil && !isTaskNotRunning(err) {
+	if err := s.Backend.Runtime.StopTunnel(id); err != nil && !isTaskNotRunning(err) {
 		return err
 	}
 	return nil
 }
 
 func (s DefaultIndexService) DeleteTunnel(id int) error {
-	return s.runtime().DeleteTunnel(id)
+	return s.Backend.Runtime.DeleteTunnel(id)
 }
 
 func (s DefaultIndexService) StartTunnel(id int, mode string) error {
 	if mode != "" {
-		return changeTunnelStatus(id, mode, "start")
+		return changeTunnelStatus(s.Backend.Repository, id, mode, "start")
 	}
-	return normalizeRuntimeError(s.runtime().StartTunnel(id))
+	return normalizeRuntimeError(s.Backend.Runtime.StartTunnel(id))
 }
 
 func (s DefaultIndexService) ClearTunnel(id int, mode string) error {
-	if file.ClusterEnabled() && strings.TrimSpace(mode) == "flow" {
-		value, err := s.repo().GetTunnel(id)
-		if err != nil {
-			return err
+	if s.Backend.ClusterEnabled() && mode == "flow" {
+		v, e := s.GetTunnel(id)
+		if e != nil {
+			return e
 		}
-		_, err = queueResourceCommand(value.Node, "reset_flow", "tasks", id)
-		return err
+		_, e = s.Backend.ControlClusterObject("tasks", id, v.Revision, mode, "clear")
+		return e
 	}
-
 	if strings.TrimSpace(mode) == "max_conn" {
 		tunnel, err := s.GetTunnel(id)
 		if err != nil {
 			return err
 		}
 		tunnel.SetMaxConn(0)
-		return s.repo().SaveTunnel(tunnel)
+		return s.Backend.Repository.SaveTunnel(tunnel)
 	}
 	if mode = strings.TrimSpace(mode); mode == "upload_limit" || mode == "download_limit" {
 		tunnel, err := s.GetTunnel(id)
@@ -461,63 +462,140 @@ func (s DefaultIndexService) ClearTunnel(id int, mode string) error {
 		} else {
 			tunnel.ClearDownloadLimit()
 		}
-		return s.repo().SaveTunnel(tunnel)
+		return s.Backend.Repository.SaveTunnel(tunnel)
 	}
 	if strings.TrimSpace(mode) == "" {
 		return ErrModeRequired
 	}
-	return changeTunnelStatus(id, mode, "clear")
+	return changeTunnelStatus(s.Backend.Repository, id, mode, "clear")
 }
 
-func (s DefaultIndexService) ListHosts(input HostListInput) ([]*file.Host, int) {
-	return s.runtime().ListHosts(input.Offset, input.Limit, input.ClientID, input.Search, input.Sort, input.Order)
+func (s DefaultIndexService) ListHosts(input HostListInput) ([]*model.Host, int) {
+	return s.Backend.Runtime.ListHosts(input.Offset, input.Limit, input.ClientID, input.Search, input.Sort, input.Order)
 }
 
-func (s DefaultIndexService) GetHost(id int) (*file.Host, error) {
-	host, err := s.repo().GetHost(id)
+func (s DefaultIndexService) GetHost(id int) (*model.Host, error) {
+	host, err := s.Backend.Repository.GetHost(id)
 	if err != nil {
 		return nil, ErrHostNotFound
 	}
 	return host, nil
 }
 
-func (s DefaultIndexService) DeleteHost(id int) error {
-	if !file.ClusterEnabled() {
-		s.runtime().RemoveHostCache(id)
+// CertSuggestion is an existing certificate a domain entry could use. The
+// files are in the form the certificate fields of the form take.
+type CertSuggestion struct {
+	SourceID       int    `json:"source_id"`
+	SourceHost     string `json:"source_host"`
+	SourceLocation string `json:"source_location"`
+	CertFile       string `json:"cert_file"`
+	KeyFile        string `json:"key_file"`
+}
+
+// SuggestCert returns the certificate FindCertByHost's choice would give the
+// name host, among entries with certificate files other than excludeID; with a
+// clientID other than 0, among the entries of that client. Nil means none.
+func (s DefaultIndexService) SuggestCert(host string, excludeID, clientID int) *CertSuggestion {
+	source, err := s.Backend.Repository.FindReusableCert(strings.TrimSpace(host), excludeID, clientID)
+	if err != nil || source == nil {
+		return nil
 	}
-	return s.repo().DeleteHostRecord(id)
+	sv := source.View()
+	return &CertSuggestion{
+		SourceID:       source.Id,
+		SourceHost:     source.Host,
+		SourceLocation: source.Location,
+		CertFile:       html.UnescapeString(sv.CertFile), // stored escaped by the form handler
+		KeyFile:        html.UnescapeString(sv.KeyFile),
+	}
+}
+
+func (s DefaultIndexService) changeRegisteredHost(id int, action string) (bool, error) {
+	db := s.Backend.Store
+	if db == nil {
+		return false, nil
+	}
+	h, e := db.GetHostById(id)
+	if e != nil || !h.NoStore {
+		return false, nil
+	}
+	db.JsonDb.WithNPCRegistration(func() {
+		current, err := db.GetHostById(id)
+		if err != nil || !current.NoStore || current.Client != h.Client {
+			e = ErrHostNotFound
+			return
+		}
+		if action == "delete" {
+			e = db.DelHost(id)
+			return
+		}
+		current.Modify(func(v *model.Host) { v.IsClose = action == "stop" })
+		e = db.SaveHost(current, "")
+	})
+	return true, e
+}
+
+func (s DefaultIndexService) DeleteHost(id int) error {
+	defer s.Backend.Runtime.RemoveHostCache(id)
+	if ok, e := s.changeRegisteredHost(id, "delete"); ok {
+		return e
+	}
+	return s.Backend.Repository.DeleteHostRecord(id)
 }
 
 func (s DefaultIndexService) StartHost(id int, mode string) error {
-	if !file.ClusterEnabled() {
-		s.runtime().RemoveHostCache(id)
+	defer s.Backend.Runtime.RemoveHostCache(id)
+	if mode == "" {
+		if ok, e := s.changeRegisteredHost(id, "start"); ok {
+			return e
+		}
 	}
 	if mode != "" {
-		return changeHostStatus(id, mode, "start")
+		return changeHostStatus(s.Backend.Repository, id, mode, "start")
 	}
-	return s.repo().SetHostClosed(id, false)
+	host, err := s.Backend.Repository.GetHost(id)
+	if err != nil {
+		return ErrHostNotFound
+	}
+	host.IsClose = false
+	return s.Backend.Repository.SaveHost(host, "")
 }
 
 func (s DefaultIndexService) StopHost(id int, mode string) error {
-	if !file.ClusterEnabled() {
-		s.runtime().RemoveHostCache(id)
+	defer s.Backend.Runtime.RemoveHostCache(id)
+	if mode == "" {
+		if ok, e := s.changeRegisteredHost(id, "stop"); ok {
+			return e
+		}
 	}
 	if mode != "" {
-		return changeHostStatus(id, mode, "stop")
+		return changeHostStatus(s.Backend.Repository, id, mode, "stop")
 	}
-	return s.repo().SetHostClosed(id, true)
+	host, err := s.Backend.Repository.GetHost(id)
+	if err != nil {
+		return ErrHostNotFound
+	}
+	host.IsClose = true
+	return s.Backend.Repository.SaveHost(host, "")
 }
 
 func (s DefaultIndexService) ClearHost(id int, mode string) error {
-	if file.ClusterEnabled() && strings.TrimSpace(mode) == "flow" {
-		value, err := s.repo().GetHost(id)
+	if s.Backend.ClusterEnabled() && mode == "flow" {
+		v, e := s.GetHost(id)
+		if e != nil {
+			return e
+		}
+		_, e = s.Backend.ControlClusterObject("hosts", id, v.Revision, mode, "clear")
+		return e
+	}
+	if strings.TrimSpace(mode) == "max_conn" {
+		host, err := s.GetHost(id)
 		if err != nil {
 			return err
 		}
-		_, err = queueResourceCommand(value.Node, "reset_flow", "hosts", id)
-		return err
+		host.SetMaxConn(0)
+		return s.Backend.Repository.SaveHost(host, "")
 	}
-
 	if mode = strings.TrimSpace(mode); mode == "upload_limit" || mode == "download_limit" {
 		host, err := s.GetHost(id)
 		if err != nil {
@@ -528,75 +606,48 @@ func (s DefaultIndexService) ClearHost(id int, mode string) error {
 		} else {
 			host.ClearDownloadLimit()
 		}
-		return s.repo().SaveHost(host, "")
+		return s.Backend.Repository.SaveHost(host, "")
 	}
-	if !file.ClusterEnabled() {
-		s.runtime().RemoveHostCache(id)
-	}
+	defer s.Backend.Runtime.RemoveHostCache(id)
 	if strings.TrimSpace(mode) == "" {
 		return ErrModeRequired
 	}
-	return changeHostStatus(id, mode, "clear")
+	return changeHostStatus(s.Backend.Repository, id, mode, "clear")
 }
 
-func (s DefaultIndexService) AddHost(input AddHostInput) (HostMutation, error) {
+func (s DefaultIndexService) AddHost(input HostInput) (HostMutation, error) {
 	lists, err := input.Access.validate(acl.ScopeUser)
 	if err != nil {
 		return HostMutation{}, err
 	}
-	node, err := newResourceNode(input.Node)
+	form := input.form()
+	if err := model.NormalizeHostRoute(form); err != nil {
+		return HostMutation{}, err
+	}
+	node, err := s.Backend.newResourceNode(input.Node)
 	if err != nil {
 		return HostMutation{}, err
 	}
-	id := s.repo().NextHostID()
-	host := &file.Host{
-		Node: node,
-		Id:   id,
-		Host: input.Host,
-		Target: &file.Target{
-			TargetStr:     sanitizeBridgeTarget(input.Target, input.IsAdmin, ""),
-			ProxyProtocol: input.ProxyProtocol,
-			LocalProxy:    localProxyEnabled(input.ClientID, input.LocalProxy, input.AllowUserLocal),
-		},
-		UserAuth: &file.MultiAccount{
-			Content:    input.Auth,
-			AccountMap: common.DealMultiUser(input.Auth),
-		},
-		HeaderChange:     input.Header,
-		RespHeaderChange: input.RespHeader,
-		HostChange:       input.HostChange,
-		Remark:           input.Remark,
-		Location:         input.Location,
-		PathRewrite:      input.PathRewrite,
-		RedirectURL:      input.RedirectURL,
-		Flow: &file.Flow{
-			FlowLimit: input.FlowLimit,
-			TimeLimit: common.GetTimeNoErrByStr(input.TimeLimit),
-		},
-		Scheme:         normalizeScheme(input.Scheme),
-		HttpsJustProxy: input.HTTPSJustProxy,
-		TlsOffload:     input.TLSOffload,
-		AutoSSL:        input.AutoSSL,
-		KeyFile:        input.KeyFile,
-		CertFile:       input.CertFile,
-		AutoHttps:      input.AutoHTTPS,
-		AutoCORS:       input.AutoCORS,
-		CompatMode:     input.CompatMode,
-		TargetIsHttps:  input.TargetIsHTTPS,
+	id := s.Backend.Repository.NextHostID()
+	flowLimit, timeLimit := formFlowLimits(form.Flow)
+	host := &model.Host{Node: node,
+		Id:     id,
+		Target: formTarget(form.Target, input.IsAdmin, input.AllowUserLocal, input.ClientID, ""),
+		Flow:   &model.Flow{FlowLimit: flowLimit, TimeLimit: timeLimit},
 	}
-	host.SetRateLimits(input.UploadLimit, input.DownloadLimit)
+	applyHostForm(host, form)
 	lists.applyTo(&host.SourceLists, "host "+strconv.Itoa(id)+" ("+host.Host+")")
 
-	client, err := s.repo().GetClient(input.ClientID)
+	client, err := s.Backend.Repository.GetClient(input.ClientID)
 	if err != nil {
 		return HostMutation{}, ErrClientNotFound
 	}
 	host.Client = client
-	if host.Client.MaxTunnelNum != 0 && host.Client.GetTunnelNum() >= host.Client.MaxTunnelNum {
+	if host.Client.MaxTunnelNum != 0 && s.Backend.Repository.ClientEntryCount(host.Client) >= host.Client.MaxTunnelNum {
 		return HostMutation{}, ErrTunnelLimitExceeded
 	}
 
-	if err := s.repo().CreateHost(host); err != nil {
+	if err := s.Backend.Repository.CreateHost(host); err != nil {
 		if isHostExistsError(err) {
 			return HostMutation{}, ErrHostExists
 		}
@@ -606,28 +657,33 @@ func (s DefaultIndexService) AddHost(input AddHostInput) (HostMutation, error) {
 	return HostMutation{ID: host.Id, ClientID: input.ClientID}, nil
 }
 
-func (s DefaultIndexService) EditHost(input EditHostInput) (HostMutation, error) {
+func (s DefaultIndexService) EditHost(input HostInput) (HostMutation, error) {
 	lists, err := input.Access.validate(acl.ScopeUser)
 	if err != nil {
 		return HostMutation{}, err
 	}
-	if !file.ClusterEnabled() {
-		s.runtime().RemoveHostCache(input.ID)
+	form := input.form()
+	if err := model.NormalizeHostRoute(form); err != nil {
+		return HostMutation{}, err
+	}
+	// After the edit: a request in between would cache a transport of the old settings.
+	if !s.Backend.ClusterEnabled() {
+		defer s.Backend.Runtime.RemoveHostCache(input.ID)
 	}
 
-	host, err := s.repo().GetHost(input.ID)
+	host, err := s.Backend.Repository.GetHost(input.ID)
 	if err != nil {
 		return HostMutation{}, ErrHostNotFound
 	}
 
-	if err := checkClusterRevision(input.ExpectedRevision, host.Revision); err != nil {
+	if err := s.Backend.checkClusterRevision(input.ExpectedRevision, host.Revision); err != nil {
 		return HostMutation{}, err
 	}
 	oldHost := host.Host
-	scheme := normalizeScheme(input.Scheme)
-	if host.Host != input.Host || host.Location != input.Location || host.Scheme != scheme {
-		tmpHost := &file.Host{Node: host.Node, Id: host.Id, Host: input.Host, Location: input.Location, Scheme: scheme}
-		if s.repo().HostExists(tmpHost) {
+	scheme := normalizeScheme(form.Scheme)
+	if host.Host != form.Host || host.Location != form.Location || host.Scheme != scheme {
+		tmpHost := &model.Host{Node: host.Node, Id: host.Id, Host: form.Host, Location: form.Location, Scheme: scheme}
+		if s.Backend.Repository.HostExists(tmpHost) {
 			return HostMutation{}, ErrHostExists
 		}
 	}
@@ -636,67 +692,44 @@ func (s DefaultIndexService) EditHost(input EditHostInput) (HostMutation, error)
 	if err != nil {
 		return HostMutation{}, err
 	}
-	host.Client = client
-
 	targetFallback := ""
-	if host.Target != nil {
-		targetFallback = host.Target.TargetStr
+	if cur := host.View().Target; cur != nil {
+		targetFallback = cur.TargetStr
 	}
 
-	host.Host = input.Host
-	host.Target = &file.Target{
-		TargetStr:     sanitizeBridgeTarget(input.Target, input.IsAdmin, targetFallback),
-		ProxyProtocol: input.ProxyProtocol,
-		LocalProxy:    localProxyEnabled(client.Id, input.LocalProxy, input.AllowUserLocal),
-	}
-	host.UserAuth = &file.MultiAccount{Content: input.Auth, AccountMap: common.DealMultiUser(input.Auth)}
-	host.HeaderChange = input.Header
-	host.RespHeaderChange = input.RespHeader
-	host.HostChange = input.HostChange
-	host.Remark = input.Remark
-	host.Location = input.Location
-	host.PathRewrite = input.PathRewrite
-	host.RedirectURL = input.RedirectURL
-	host.Scheme = scheme
-	host.HttpsJustProxy = input.HTTPSJustProxy
-	host.TlsOffload = input.TLSOffload
-	host.AutoSSL = input.AutoSSL
-	host.KeyFile = input.KeyFile
-	host.CertFile = input.CertFile
-	host.SetRateLimits(input.UploadLimit, input.DownloadLimit)
-	host.Flow.SetLimits(input.FlowLimit, common.GetTimeNoErrByStr(input.TimeLimit))
-	if input.ResetFlow && !file.ClusterEnabled() {
+	target := formTarget(form.Target, input.IsAdmin, input.AllowUserLocal, client.Id, targetFallback)
+	host.Lock()
+	host.Client, host.Target = client, target
+	host.Unlock()
+	applyHostForm(host, form)
+	host.Flow.SetLimits(formFlowLimits(form.Flow))
+	if input.ResetFlow && !s.Backend.ClusterEnabled() {
 		host.Flow.ResetTraffic()
 	}
-	host.AutoHttps = input.AutoHTTPS
-	host.AutoCORS = input.AutoCORS
-	host.CompatMode = input.CompatMode
-	host.TargetIsHttps = input.TargetIsHTTPS
 
-	host.CertType = common.GetCertType(host.CertFile)
-	host.CertHash = crypt.FNV1a64(host.CertType, host.CertFile, host.KeyFile)
-	lists.applyTo(&host.SourceLists, "host "+strconv.Itoa(host.Id)+" ("+host.Host+")")
-	if err := s.repo().SaveHost(host, oldHost); err != nil {
+	host.Modify(func(h *model.Host) {
+		h.CertType = crypt.GetCertType(h.CertFile)
+		h.CertHash = crypt.FNV1a64(h.CertType, h.CertFile, h.KeyFile)
+		lists.applyTo(&h.SourceLists, "host "+strconv.Itoa(h.Id)+" ("+h.Host+")")
+	})
+	if err := s.Backend.Repository.SaveHost(host, oldHost); err != nil {
 		return HostMutation{}, err
 	}
 
-	if !file.ClusterEnabled() {
-		host.ControlGroup()
-	} // Move live slots after persistence.
-	result := HostMutation{ID: host.Id, ClientID: client.Id}
-	if file.ClusterEnabled() {
-		result.MutationResult = committedMutation(host.Revision)
+	if s.Backend.ClusterEnabled() {
+		result := HostMutation{ID: host.Id, ClientID: client.Id, MutationResult: committedMutation(host.Revision)}
 		if input.ResetFlow {
-			id, err := queueResourceCommand(host.Node, "reset_flow", "hosts", host.Id)
-			result.MutationResult, err = result.MutationResult.withCommand(id, err)
-			return result, err
+			result.MutationResult, err = result.withCommand(s.Backend.queueResourceCommand(host.Node, "reset_flow", "hosts", host.Id))
 		}
+		return result, err
 	}
-	return result, nil
+	host.ControlGroup() // Move live slots together with their new owner.
+
+	return HostMutation{ID: host.Id, ClientID: client.Id}, nil
 }
 
 func sanitizeBridgeTarget(target string, isAdmin bool, fallback string) string {
-	normalized := strings.ToLower(strings.TrimSpace(common.NormalizeNewlines(target)))
+	normalized := strings.ToLower(strings.TrimSpace(textutil.NormalizeNewlines(target)))
 	if !isAdmin && strings.Contains(normalized, "bridge://") {
 		return fallback
 	}
@@ -705,10 +738,10 @@ func sanitizeBridgeTarget(target string, isAdmin bool, fallback string) string {
 
 func normalizeACLMode(mode int) int {
 	switch mode {
-	case file.AclOff, file.AclWhitelist, file.AclBlacklist:
+	case model.AclOff, model.AclWhitelist, model.AclBlacklist:
 		return mode
 	default:
-		return file.AclOff
+		return model.AclOff
 	}
 }
 
@@ -743,35 +776,73 @@ func isHostExistsError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "host has exist")
 }
 
-func (s DefaultIndexService) repo() Repository {
-	if s.Backend.Repository != nil {
-		return s.Backend.Repository
-	}
-	return DefaultBackend().Repository
-}
-
-func (s DefaultIndexService) runtime() Runtime {
-	if s.Backend.Runtime != nil {
-		return s.Backend.Runtime
-	}
-	return DefaultBackend().Runtime
-}
-
-func (s DefaultIndexService) resolveTunnelPort(tunnel *file.Tunnel) (int, error) {
-	if file.ClusterEnabled() && !file.ClusterOwns(tunnel.Node) {
-		if tunnel.Port <= 0 && tunnel.Mode != "p2p" && tunnel.Mode != "secret" {
-			return 0, errors.New("an explicit port is required for another node")
-		}
-		if tunnel.Port < 0 || tunnel.Port > 65535 {
+func (s DefaultIndexService) resolveTunnelPort(tunnel *model.Tunnel) (int, error) {
+	if !s.Backend.ClusterOwns(tunnel.Node) {
+		if tunnel.Port <= 0 || tunnel.Port > 65535 {
 			return 0, ErrPortUnavailable
 		}
 		return tunnel.Port, nil
 	}
 	if tunnel.Port <= 0 {
-		tunnel.Port = s.runtime().GenerateTunnelPort(tunnel)
+		tunnel.Port = s.Backend.Runtime.GenerateTunnelPort(tunnel)
 	}
-	if !s.runtime().TunnelPortAvailable(tunnel) {
+	if !s.Backend.Runtime.TunnelPortAvailable(tunnel) {
 		return 0, ErrPortUnavailable
 	}
 	return tunnel.Port, nil
+}
+
+// checkServiceTarget refuses a tcp or udp tunnel whose target is a reported
+// service of another network; a service not reported now by that client is
+// not judged.
+func (s DefaultIndexService) checkServiceTarget(t *model.Tunnel, clientID int) error {
+	if t.Mode != "tcp" && t.Mode != "udp" || t.Target == nil {
+		return nil
+	}
+	for _, target := range strings.Split(t.Target.TargetStr, "\n") {
+		target = strings.TrimSpace(target)
+		if _, ok := model.ParseServiceTarget(target); !ok {
+			continue
+		}
+		for _, v := range s.Backend.Runtime.VirtualServices() {
+			if v.Client == clientID && v.Target == target && v.Network != model.TargetAll && v.Network != t.Mode {
+				return fmt.Errorf("%w: %s does not serve %s", ErrTunnelModeInvalid, target, t.Mode)
+			}
+		}
+	}
+	return nil
+}
+
+// ServiceAvailable reports whether every target in target, one per line, that
+// names a service is reported now by client; any other target is available.
+func (s DefaultIndexService) ServiceAvailable(client int, target string) bool {
+	var reported map[string]bool
+	for _, line := range strings.Split(target, "\n") {
+		line = strings.TrimSpace(line)
+		if _, ok := model.ParseServiceTarget(line); !ok {
+			continue
+		}
+		if reported == nil {
+			reported = make(map[string]bool)
+			for _, v := range s.Backend.Runtime.VirtualServices() {
+				if v.Client == client {
+					reported[v.Target] = true
+				}
+			}
+		}
+		if !reported[line] {
+			return false
+		}
+	}
+	return true
+}
+
+// webTunnelMode reports whether the web may create or edit a tunnel of mode;
+// an empty mode is left to the form defaults.
+func webTunnelMode(mode string) bool {
+	if mode == "" {
+		return true
+	}
+	_, _, ok := importableMode(mode)
+	return ok
 }

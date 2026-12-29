@@ -43,21 +43,38 @@
                     <details class="resource-section resource-advanced">
                         <summary><span langtag="section-transport"></span></summary>
                         <div class="resource-section-body">
-                            <div class="form-group" id="config_conn_allow">
-                                <label class="control-label font-bold" langtag="word-connectbyconfig"></label>
-                                <div class="col-sm-12">
-                                    <select class="form-control selectpicker" name="config_conn_allow">
-                                        <option langtag="word-yes" value="1"></option>
-                                        <option langtag="word-no" value="0"></option>
-                                    </select>
-                                </div>
-                            </div>
                             <div class="form-group" id="compress">
                                 <label class="control-label font-bold" langtag="word-compress"></label>
                                 <div class="col-sm-12">
                                     <select class="form-control selectpicker" name="compress">
-                                        <option langtag="word-no" value="0"></option>
-                                        <option langtag="word-yes" value="1"></option>
+                                        <option langtag="word-compressoff" value="0"></option>
+                                        <option value="snappy">snappy</option>
+                                        <option value="zstd">zstd</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group" id="scheduler_down">
+                                <label class="control-label font-bold" langtag="word-schedulerdown"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="scheduler_down">
+                                        <option value="affinity" langtag="word-sched-affinity-default"></option>
+                                        <option value="session_affinity" langtag="word-sched-session-affinity"></option>
+                                        <option value="spread_eta" langtag="word-sched-spread-eta"></option>
+                                        <option value="spread_round_robin" langtag="word-sched-spread-round-robin"></option>
+                                        <option value="spread_rate_weighted" langtag="word-sched-spread-rate-weighted"></option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group" id="scheduler_up">
+                                <label class="control-label font-bold" langtag="word-schedulerup"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="scheduler_up">
+                                        <option value="" langtag="word-schedulerclient"></option>
+                                        <option value="affinity" langtag="word-sched-affinity"></option>
+                                        <option value="session_affinity" langtag="word-sched-session-affinity"></option>
+                                        <option value="spread_eta" langtag="word-sched-spread-eta"></option>
+                                        <option value="spread_round_robin" langtag="word-sched-spread-round-robin"></option>
+                                        <option value="spread_rate_weighted" langtag="word-sched-spread-rate-weighted"></option>
                                     </select>
                                 </div>
                             </div>
@@ -66,10 +83,22 @@
                                 <div class="col-sm-12">
                                     <select class="form-control selectpicker" name="crypt">
                                         <option langtag="word-no" value="0"></option>
-                                        <option langtag="word-yes" value="1"></option>
+                                        <option langtag="word-yes" value="1" selected></option>
                                     </select>
                                 </div>
                             </div>
+                            {{if .shaping_enabled}}
+                            <details class="form-group" id="advanced_shaping">
+                                <summary class="control-label font-bold" langtag="word-advanced"></summary>
+                                <label class="control-label font-bold" langtag="word-shaping"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control" name="shaping">
+                                        <option value="0" langtag="word-no"></option>
+                                        <option value="1" langtag="word-yes"></option>
+                                    </select>
+                                </div>
+                            </details>
+                            {{end}}
                         </div>
                     </details>
                     <details class="resource-section resource-advanced">
@@ -123,6 +152,15 @@
                     <details class="resource-section resource-advanced">
                         <summary><span langtag="section-access"></span></summary>
                         <div class="resource-section-body">
+                            <div class="form-group" id="config_conn_allow">
+                                <label class="control-label font-bold" langtag="word-connectbyconfig"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="config_conn_allow">
+                                        <option langtag="word-yes" value="1"></option>
+                                        <option langtag="word-no" value="0"></option>
+                                    </select>
+                                </div>
+                            </div>
                             <div class="form-group" id="u">
                                 <label class="control-label font-bold" langtag="word-basicusername"></label>
                                 <div class="col-sm-12">
@@ -242,6 +280,8 @@
                             updateRegisterLink();
                             refreshResourceSections($("form.resource-form"));
                         });
+                        // a new client goes straight to its launch command
+                        window.npsAddedURL = function (id) { return '{{.web_base_url}}/client/launch?id=' + id; };
                     </script>
                     <div class="hr-line-dashed"></div>
                     <div class="form-group">

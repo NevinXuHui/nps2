@@ -2,9 +2,10 @@ package api
 
 import (
 	"html"
+	"maps"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/textutil"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/djylb/nps/web/ui"
 )
@@ -12,7 +13,7 @@ import (
 // requestString returns the field key with its line endings, whatever the
 // visitor's system uses, turned into \n.
 func requestString(c Context, key string) string {
-	return common.NormalizeNewlines(c.String(key))
+	return textutil.NormalizeNewlines(c.String(key))
 }
 
 func requestEscapedString(c Context, key string) string {
@@ -141,7 +142,7 @@ func sessionString(c Context, key string) string {
 
 // setSession and deleteSession change the session where a failed save,
 // which is logged, leaves nothing to undo.
-func setSession(c Context, key string, value interface{}) {
+func setSession(c Context, key string, value any) {
 	_ = c.SetSessionValue(key, value)
 }
 
@@ -156,11 +157,9 @@ func titleName(name string) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
-func newPage(controller, action, tpl string, data map[string]interface{}) *ui.Page {
-	pageData := make(map[string]interface{}, len(data))
-	for key, value := range data {
-		pageData[key] = value
-	}
+func newPage(controller, action, tpl string, data map[string]any) *ui.Page {
+	pageData := make(map[string]any, len(data))
+	maps.Copy(pageData, data)
 	return &ui.Page{
 		Controller: titleName(controller) + "Controller",
 		Action:     titleName(action),
@@ -170,11 +169,11 @@ func newPage(controller, action, tpl string, data map[string]interface{}) *ui.Pa
 	}
 }
 
-func newManagedSpecPage(spec PageSpec, data map[string]interface{}) *ui.Page {
+func newManagedSpecPage(spec PageSpec, data map[string]any) *ui.Page {
 	return withSpecDefaults(spec, newPage(spec.Controller, spec.Action, spec.Template, data))
 }
 
-func newStandaloneSpecPage(spec PageSpec, data map[string]interface{}) *ui.Page {
+func newStandaloneSpecPage(spec PageSpec, data map[string]any) *ui.Page {
 	return withSpecDefaults(spec, &ui.Page{
 		Controller: titleName(spec.Controller) + "Controller",
 		Action:     titleName(spec.Action),
@@ -188,7 +187,7 @@ func withSpecDefaults(spec PageSpec, page *ui.Page) *ui.Page {
 		return nil
 	}
 	if page.Data == nil {
-		page.Data = make(map[string]interface{})
+		page.Data = make(map[string]any)
 	}
 	if spec.Menu != "" {
 		if _, ok := page.Data["menu"]; !ok {
@@ -204,6 +203,9 @@ func renderPage(c Context, page *ui.Page) {
 		respondEmpty(c, 500)
 		return
 	}
+	// The page names its assets by content hash and its version; it must
+	// be revalidated so a new version is seen at once.
+	c.SetResponseHeader("Cache-Control", "no-cache")
 	c.RespondData(200, "text/html; charset=utf-8", []byte(renderedHTML))
 }
 

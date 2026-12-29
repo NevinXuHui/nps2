@@ -4,7 +4,7 @@
 
 默认 `storage_driver=file` 兼容原有部署。设置为 `mysql` 后，客户端、隧道、域名转发、全局业务设置及原来持久化的流量/历史字段存入 MySQL。运行中的连接、锁和限速器仍在内存中，流量按原有保存周期写入。
 
-`nps.conf`（或其他受支持的启动配置文件）继续管理监听端口、后台认证、证书路径和数据库连接的默认参数。Web 保存的连接配置单独存放在运行根目录 `conf/storage.json`。NPC 不需要配置数据库。每个数据库只允许一个 NPS 实例写入，不支持多个 NPS 共享数据库做高可用。
+`nps.conf`（或其他受支持的启动配置文件）继续管理监听端口、后台认证、证书路径和数据库连接的默认参数。Web 保存的连接配置单独存放在运行根目录 `conf/storage.json`。NPC 不需要配置数据库。普通 MySQL 模式只允许一个 NPS 实例写入。多节点部署需要使用专用集群库，配置各自唯一的 `cluster_node` 或 NPS_CLUSTER_NODE。集群模式共享业务配置，访问记录保存在各节点本地。
 
 业务配置通过 `nps_objects` 保存 JSON 对象，按种类及 ID 建立主键；`nps_migrations` 记录迁移；`nps_access_logs` 保存访问记录，并对时间、客户端、隧道、域名、来源 IP、HTTP 状态建立索引。无需手工建表。
 
@@ -23,7 +23,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE ON nps.* TO 'nps'@'127.0.0.1';
 ```ini
 storage_driver=mysql
 mysql_dsn_env=NPS_MYSQL_DSN
-access_log=true
+access_log_enabled=true
 access_log_retention_days=30
 ```
 
@@ -88,7 +88,7 @@ API：`GET /api/v1/global/accesslogs`（相同后台管理员认证）。参数�
 
 ## 保留与故障行为
 
-`access_log=false` 关闭新记录。文件模式在运行根目录的 `access-logs/` 保存 JSONL，每个文件 10 MB、最多 7 个备份，后台查询最近 10000 条且未超过保留天数的记录，文件轮转可能更早淘汰历史。MySQL 模式默认保留 30 天，每分钟分批删除超期的已结束记录。
+`access_log_enabled=false` 关闭新记录。文件模式在运行根目录的 `access-logs/` 保存 JSONL，每个文件 10 MB、最多 7 个备份，后台查询最近 10000 条且未超过保留天数的记录，文件轮转可能更早淘汰历史。MySQL 模式默认保留 30 天，每分钟分批删除超期的已结束记录。
 
 开始和结束时写入记录，活跃计数通过当前进程内存展示。重启后未结束的记录标为“重启中断”，不虚构结束时间或最终流量。访问记录写入失败会记录运行日志并继续转发；记录不是无损审计系统。MySQL 写入同步执行且单次最多等待 3 秒，数据库性能会影响连接/请求延迟。请按实际请求量配置数据库容量并定期备份。
 

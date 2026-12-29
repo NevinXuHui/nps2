@@ -4,35 +4,48 @@ import (
 	"context"
 	goflag "flag"
 	"fmt"
-	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/djylb/nps/bridge"
+	"github.com/djylb/nps/bridge/legacy"
+	"github.com/djylb/nps/internal/cliargs"
+	"github.com/djylb/nps/internal/logsetup"
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/clock"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/daemon"
 	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/install"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/logevent"
+	"github.com/djylb/nps/lib/netaddr"
+	"github.com/djylb/nps/lib/runenv"
 	"github.com/djylb/nps/lib/servercfg"
 	"github.com/djylb/nps/lib/version"
 	"github.com/djylb/nps/server"
 	"github.com/djylb/nps/server/connection"
-	"github.com/djylb/nps/server/tool"
+	"github.com/djylb/nps/server/ports"
+	"github.com/djylb/nps/server/stats"
 	"github.com/djylb/nps/web/routers"
+	"github.com/djylb/shapebundle"
+	"github.com/djylb/slogx"
 	"github.com/gin-gonic/gin"
 	"github.com/kardianos/service"
 	flag "github.com/spf13/pflag"
+	_ "golang.org/x/crypto/x509roots/fallback"
 )
 
 var (
-	logLevel string
+	log    = slogx.Module("server")
+	cfgLog = slogx.Module("config")
+)
+
+var (
 	confPath = flag.StringP("conf_path", "c", "", "Set Conf Path")
 	ver      = flag.BoolP("version", "v", false, "Show Current Version")
 	genTOTP  = flag.Bool("gen2fa", false, "Generate TOTP Secret")
@@ -41,19 +54,20 @@ var (
 )
 
 func main() {
-	install.WaitForRelaunch()
+	prg := &nps{exit: make(chan struct{}), stopped: make(chan struct{})}
+	defer watchReload(prg.reloadConfig)()
 	flag.CommandLine.SetNormalizeFunc(func(f *flag.FlagSet, name string) flag.NormalizedName {
 		name = strings.ReplaceAll(name, "-", "_")
 		name = strings.ReplaceAll(name, ".", "_")
 		return flag.NormalizedName(name)
 	})
-	normalizeLegacyLongFlags()
 	flag.CommandLine.SortFlags = false
 	flag.CommandLine.SetInterspersed(true)
 	flag.CommandLine.AddGoFlagSet(goflag.CommandLine)
+	prepared, warnings := cliargs.Prepare(flag.CommandLine, os.Args[1:], cliargs.NPS, "service", "install", "uninstall", "start", "stop", "restart", "update", "update-force", "update-geo", "geo", "migrate-mysql", "version")
+	os.Args = append(os.Args[:1], prepared...)
+	argWarnings = warnings
 	flag.Parse()
-
-	server.DisableRemoteUpdate = *noUpdate
 
 	args := flag.Args()
 	var cmd string
@@ -72,81 +86,98 @@ func main() {
 		return
 	}
 	// show version
-	if *ver {
-		version.PrintVersion(version.GetLatestIndex())
+	if *ver || cmd == "version" {
+		version.PrintVersion(legacy.CoreVersion(legacy.LatestIndex))
 		return
+	}
+
+	if !knownCommand(cmd) {
+		printUsage(cmd)
+		os.Exit(2)
 	}
 
 	// set config path
 	if cp := strings.TrimSpace(*confPath); cp != "" {
 		if servercfg.IsSupportedConfigPath(cp) {
 			servercfg.SetPreferredPath(cp)
-			common.ConfPath = filepath.Dir(cp)
+			runenv.ConfPath = runDirOf(cp)
 		} else {
-			common.ConfPath = cp
+			runenv.ConfPath = cp
 		}
 	}
 
-	install.RemoveStaleExecutables()
+	install.RecoverUpdate()
 	svcConfig := newServiceConfig()
-	prg := &nps{exit: make(chan struct{})}
 
-	// Confirm non-cluster mode before allowing an official binary replacement.
+	// Official binaries cannot run the local cluster extensions.
 	if cmd == "update" || cmd == "update-force" {
-		logs.Init("stdout", "info", "", 0, 0, 0, false, true)
-		if err := loadOfficialUpdateConfig(servercfg.LoadDefault); err != nil {
-			logs.Error("%v", err)
-			os.Exit(1)
-		}
+		_ = logsetup.Apply(logsetup.Options{})
 		var s service.Service
 		if svc, err := service.New(prg, svcConfig); err == nil {
 			s = svc
 		} else {
-			logs.Warn("service function disabled %v", err)
+			log.Warn("service manager unavailable", "err", err)
 		}
-		cfg := servercfg.Current()
-		install.SetGeoDataPaths(common.GetPath(cfg.App.GeoIPPath), common.GetPath(cfg.App.GeoSitePath))
-		update := install.UpdateNps
-		if cmd == "update-force" {
-			update = install.ForceUpdateNps
+		if err := loadOfficialUpdateConfig(servercfg.LoadDefault); err != nil {
+			log.Error("update disabled", "err", err)
+			os.Exit(1)
+		} else {
+			if err := server.ApplyUpdateMirrors(servercfg.Current()); err != nil {
+				log.Warn("update mirrors ignored", "err", err)
+			}
 		}
-		res, err := update(svcConfig.Name)
+		res, err := install.Update(context.Background(), "nps", svcConfig.Name, install.UpdateOptions{Force: cmd == "update-force"})
+		// Update reports its own failure as update_failed.
 		if err == nil && res != nil {
-			err = install.RestartAfterUpdate(s, svcConfig.Name, res.Replaced)
+			if err = install.RestartAfterUpdate(s, svcConfig.Name, res); err != nil {
+				log.Error("restart after update failed", "err", err)
+			}
 		}
 		if res != nil {
 			install.WarnOldProcesses(res.Running)
 		}
 		if err != nil {
-			logs.Error("update failed: %v", err)
 			os.Exit(1)
 		}
 		return
 	}
 
 	if err := servercfg.LoadDefault(); err != nil {
-		log.Fatalln("load config file error", err.Error())
+		_, _ = fmt.Fprintln(os.Stderr, "load config file error:", err)
+		os.Exit(1)
 	}
 	cfg := servercfg.Current()
-	geoIPPath, geoSitePath := common.GetPath(cfg.App.GeoIPPath), common.GetPath(cfg.App.GeoSitePath)
+	geoIPPath, geoSitePath, asnPath := runenv.GetPath(cfg.App.GeoIPPath), runenv.GetPath(cfg.App.GeoSitePath), runenv.GetPath(cfg.App.ASNPath)
 	// before any access list is compiled
-	acl.SetGeoData(geoIPPath, geoSitePath)
+	acl.SetGeoData(geoIPPath, geoSitePath, asnPath)
 	acl.SetMaxRules(cfg.App.AclMaxRules)
-	file.SetFlowLimitActual(cfg.Feature.FlowLimitActual)
-	install.SetGeoDataPaths(geoIPPath, geoSitePath)
-	if cmd == "update-geo" {
-		logs.Init("stdout", "info", "", 0, 0, 0, false, true)
-		res, err := install.UpdateAllGeoData(geoIPPath, geoSitePath)
-		if err != nil {
-			logs.Error("update geodata failed: %v", err)
+	server.ApplyLimits(cfg)
+	if err := server.ApplyUpdateMirrors(cfg); err != nil {
+		log.Warn("update mirrors ignored", "err", err)
+	}
+	if cmd == "migrate-mysql" {
+		if err := migrateMySQL(cfg); err != nil {
+			log.Error("migration failed", "err", err)
 			os.Exit(1)
 		}
-		if len(res.Updated) == 0 {
-			fmt.Println("Geodata is up to date")
-		} else {
-			fmt.Println("Geodata updated; a running nps applies it within a minute")
-		}
+		fmt.Println("MySQL import completed")
 		return
+	}
+	if cmd == "geo" || cmd == "update-geo" {
+		// The command prints each file's result; logs would repeat it.
+		_ = logsetup.Apply(logsetup.Options{Output: "off"})
+		sub := args[1:]
+		if cmd == "update-geo" {
+			sub = append([]string{"update"}, sub...)
+		}
+		code := runGeo(os.Stdout, install.GeoFiles(geoIPPath, geoSitePath, asnPath), sub)
+		if code == 0 && len(sub) == 1 && sub[0] == "update" {
+			if _, err := install.UpdateCityData(geoIPPath); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				code = 1
+			}
+		}
+		os.Exit(code)
 	}
 	if strings.TrimSpace(os.Getenv("GIN_MODE")) == "" {
 		gin.SetMode(gin.ReleaseMode)
@@ -155,115 +186,127 @@ func main() {
 	pprofIp := cfg.App.PprofIP
 	pprofPort := cfg.App.PprofPort
 	if pprofPort != "0" {
-		pprofAddr := common.BuildAddress(pprofIp, pprofPort)
-		common.InitPProfByAddr(pprofAddr)
+		pprofAddr := net.JoinHostPort(pprofIp, pprofPort)
+		runenv.InitPProfByAddr(pprofAddr)
 	}
+	runenv.SetSoftMemoryLimit()
 
-	err := common.SetTimezone(cfg.App.Timezone)
+	err := clock.SetTimezone(cfg.App.Timezone)
 	if err != nil {
-		logs.Warn("Set timezone error %v", err)
+		cfgLog.Warn("set timezone failed", "err", err)
 	}
-	common.SetCustomDNS(cfg.App.DNSServer)
-	logType := cfg.Log.Type
-	logLevel = cfg.Log.Level
+	netaddr.SetCustomDNS(cfg.App.DNSServer)
 	logPath := cfg.Log.Path
 	if logPath == "" || strings.EqualFold(logPath, "on") || strings.EqualFold(logPath, "true") {
-		logPath = common.GetLogPath()
+		logPath = runenv.GetLogPath()
 	}
-	if !strings.EqualFold(logPath, "off") && !strings.EqualFold(logPath, "false") && !strings.EqualFold(logPath, "docker") && logPath != "/dev/null" {
-		if !filepath.IsAbs(logPath) {
-			logPath = filepath.Join(common.GetRunPath(), logPath)
-		}
-		if common.IsWindows() {
-			logPath = strings.ReplaceAll(logPath, "\\", "\\\\")
-		}
+	logOpts := logsetup.Options{
+		Output: cfg.Log.Type, Format: cfg.Log.Format, Level: cfg.Log.Level,
+		Path: logPath, Security: cfg.Log.Security, Dir: runenv.GetRunPath(),
+		MaxSize: cfg.Log.MaxSize, MaxFiles: cfg.Log.MaxFiles, MaxDays: cfg.Log.MaxDays, Compress: cfg.Log.Compress, Memory: cfg.Log.Memory, Secrets: cfg.Log.Secrets, Instance: cfg.Log.Instance,
+		Service: hasServiceArg(args),
 	}
-	logMaxFiles := cfg.Log.MaxFiles
-	logMaxDays := cfg.Log.MaxDays
-	logMaxSize := cfg.Log.MaxSize
-	logCompress := cfg.Log.Compress
-	logColor := cfg.Log.Color
-
-	if len(os.Args) > 1 && os.Args[1] == "service" && !strings.EqualFold(logType, "off") && !strings.EqualFold(logType, "both") {
-		logType = "file"
+	if err := logsetup.Apply(logOpts); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "log:", err)
+		os.Exit(1)
 	}
-	logs.Init(logType, logLevel, logPath, logMaxSize, logMaxFiles, logMaxDays, logCompress, logColor)
-	if cmd == "migrate-mysql" {
-		if err := migrateMySQL(cfg); err != nil {
-			log.Fatal("MySQL migration failed: ", err)
-		}
-		fmt.Println("Imported clients, tunnels, hosts and global settings into MySQL; source files were preserved")
-		return
-	}
-	if cmd == "" || cmd == "service" {
-		if err := initPersistence(cfg); err != nil {
-			log.Fatal("Persistence initialization failed: ", err)
-		}
+	watchReopen()
+	warnArgs(strings.EqualFold(cfg.Log.Type, "off"))
+	for _, w := range cfg.Legacy {
+		cfgLog.Warn("legacy config setting", "detail", w)
 	}
 	s, err := service.New(prg, svcConfig)
 	if err != nil {
-		logs.Error("service function disabled %v", err)
-		run()
-		// run without service
-		wg := sync.WaitGroup{}
-		wg.Add(1)
-		wg.Wait()
-		return
+		log.Warn("service manager unavailable, running without it", "err", err)
+		srv := prg.mustRun()
+		<-srv.Done()
+		if err := closeServer(srv); err != nil {
+			log.Error("nps stopped", "err", err)
+		}
+		_ = slogx.Default.Close()
+		os.Exit(1)
 	}
 
 	if cmd != "" && cmd != "service" {
 		switch cmd {
-		case "reload":
-			daemon.InitDaemon("nps", common.GetRunPath(), common.GetTmpPath())
-			return
 		case "install":
 			// uninstall before
-			_ = service.Control(s, "stop")
 			_ = install.UninstallService(s, svcConfig.Name)
 
 			binPath, err := install.NPS()
 			if err != nil {
-				logs.Error("install failed: %v", err)
+				log.Error("install failed", "err", err)
 				os.Exit(1)
 			}
 			svcConfig.Executable = binPath
+			install.SetServiceScripts(svcConfig)
 			s, err := service.New(prg, svcConfig)
 			if err != nil {
-				logs.Error("%v", err)
+				log.Error("create service failed", "err", err)
 				return
 			}
 			if err := service.Control(s, "install"); err != nil {
-				logs.Error("install service failed: %v", err)
+				log.Error("install service failed", "err", err)
 				os.Exit(1)
 			}
-			if service.Platform() == "unix-systemv" {
-				logs.Info("unix-systemv service")
-				confPath := "/etc/init.d/" + svcConfig.Name
-				_ = os.Symlink(confPath, "/etc/rc.d/S90"+svcConfig.Name)
-				_ = os.Symlink(confPath, "/etc/rc.d/K02"+svcConfig.Name)
-			}
+			install.LinkServiceStart(svcConfig.Name)
 			return
 		case "start", "restart", "stop":
 			if err := install.ControlService(s, svcConfig.Name, cmd); err != nil {
-				logs.Error("Valid actions: %q error: %v", service.ControlAction, err)
+				log.Error("service control failed", "action", cmd, "valid_actions", service.ControlAction, "err", err)
 			}
 			return
 		case "uninstall":
 			if err := install.UninstallService(s, svcConfig.Name); err != nil {
-				logs.Error("Valid actions: %q error: %v", service.ControlAction, err)
-			}
-			if service.Platform() == "unix-systemv" {
-				logs.Info("unix-systemv service")
-				_ = os.Remove("/etc/rc.d/S90" + svcConfig.Name)
-				_ = os.Remove("/etc/rc.d/K02" + svcConfig.Name)
+				log.Error("service control failed", "action", cmd, "err", err)
 			}
 			return
-			//default:
-			//	logs.Error("command is not support")
-			//	return
 		}
 	}
 	_ = s.Run()
+}
+
+// runDirOf returns the run directory for the config file cp: the directory
+// that holds it, or the one above when that is named conf, as in a release
+// package, whose layout is <run directory>/conf/nps.conf.
+func runDirOf(cp string) string {
+	dir := filepath.Dir(cp)
+	if filepath.Base(dir) == "conf" {
+		return filepath.Dir(dir)
+	}
+	return dir
+}
+
+// hasServiceArg reports whether the positional arguments left after flag
+// parsing name the service command, wherever it stands among the flags.
+func hasServiceArg(args []string) bool {
+	return slices.Contains(args, "service")
+}
+
+// knownCommand reports whether cmd is a command of nps. No command and
+// "service", which the service managers run, both start the server.
+func knownCommand(cmd string) bool {
+	switch cmd {
+	case "", "service", "install", "uninstall", "start", "stop", "restart", "update", "update-force", "update-geo", "geo", "migrate-mysql", "version":
+		return true
+	}
+	return false
+}
+
+func printUsage(cmd string) {
+	_, _ = fmt.Fprintf(os.Stderr, "unknown command %q\n\nUsage: %s [flags] [command]\n\nWithout a command nps runs in the foreground.\n\nCommands:\n", cmd, filepath.Base(os.Args[0]))
+	_, _ = fmt.Fprint(os.Stderr, "  install       install the system service\n  uninstall     remove the system service\n  start         start the system service\n  stop          stop the system service\n  restart       restart the system service\n  update        update nps to the latest release\n  update-force  update nps even if it is up to date\n  geo           show or update the data of geoip:, geosite: and asn: rules (nps geo help)\n  migrate-mysql import JSON data into MySQL\n  update-geo    same as geo update\n  version       show the version, as -version\n  service       run as a service, used by the service manager\n\nFlags:\n")
+	flag.PrintDefaults()
+}
+
+// reloadConfig reloads the config file into the running server.
+func (p *nps) reloadConfig() {
+	srv := p.srv.Load()
+	if srv == nil {
+		cfgLog.Info("config reload ignored", "reason", "not_running")
+		return
+	}
+	srv.ReloadConfig()
 }
 
 func newServiceConfig() *service.Config {
@@ -285,40 +328,32 @@ func newServiceConfig() *service.Config {
 	return svcConfig
 }
 
-func normalizeLegacyLongFlags() {
-	norm := func(s string) string {
-		s = strings.ReplaceAll(s, "-", "_")
-		s = strings.ReplaceAll(s, ".", "_")
-		return s
-	}
-	defined := map[string]struct{}{}
-	flag.CommandLine.VisitAll(func(f *flag.Flag) {
-		defined[norm(f.Name)] = struct{}{}
-	})
-	if len(os.Args) <= 1 {
-		return
-	}
-	out := make([]string, 0, len(os.Args))
-	out = append(out, os.Args[0])
-	for _, a := range os.Args[1:] {
-		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2 {
-			s := a[1:]
-			name, val := s, ""
-			if i := strings.IndexByte(s, '='); i >= 0 {
-				name, val = s[:i], s[i:]
-			}
-			if _, ok := defined[norm(name)]; ok {
-				a = "--" + name + val
-			}
+// argWarnings are the warnings about command-line arguments of earlier
+// versions or unknown ones (cliargs.Prepare); they are logged once logging
+// is set up.
+var argWarnings []string
+
+// warnArgs logs argWarnings, or writes them to standard error when the log
+// is off, as an OpenWrt init script sets, so that they still reach the
+// system log.
+func warnArgs(logOff bool) {
+	for _, w := range argWarnings {
+		if logOff {
+			_, _ = fmt.Fprintln(os.Stderr, "WARN", w)
+			continue
 		}
-		out = append(out, a)
+		cfgLog.Warn("command-line argument", "detail", w)
 	}
-	os.Args = out
 }
 
 type nps struct {
-	exit chan struct{}
+	exit    chan struct{} // closed when the service manager stops nps
+	stopped chan struct{} // closed once the server has stopped after exit
+	srv     atomic.Pointer[server.Server]
 }
+
+// stopTimeout bounds how long stopping waits for the server to close.
+const stopTimeout = 10 * time.Second
 
 func (p *nps) Start(s service.Service) error {
 	_, _ = s.Status()
@@ -328,6 +363,11 @@ func (p *nps) Start(s service.Service) error {
 func (p *nps) Stop(s service.Service) error {
 	_, _ = s.Status()
 	close(p.exit)
+	select {
+	case <-p.stopped:
+	case <-time.After(stopTimeout):
+		log.Warn("nps did not stop in time", "dur_ms", stopTimeout.Milliseconds())
+	}
 	if service.Interactive() {
 		os.Exit(0)
 	}
@@ -340,53 +380,138 @@ func (p *nps) run() error {
 			const size = 64 << 10
 			buf := make([]byte, size)
 			buf = buf[:runtime.Stack(buf, false)]
-			logs.Warn("nps: panic serving %v: %s", err, buf)
+			log.Error("panic", "err", err, "detail", string(buf))
 		}
 	}()
-	run()
-	<-p.exit
-	logs.Warn("stop...")
+	srv := p.mustRun()
+	select {
+	case <-p.exit:
+	case <-srv.Done():
+		if err := closeServer(srv); err != nil {
+			log.Error("nps stopped", "err", err)
+		}
+		_ = slogx.Default.Flush()
+		os.Exit(1)
+	}
+	slogx.Emit(context.Background(), log, &logevent.Stopping, "version", version.VERSION, "role", "nps")
+	_ = closeServer(srv)
+	_ = slogx.Default.Flush()
+	close(p.stopped)
 	return nil
 }
 
-func run() {
+// mustRun starts nps and ends the process with a non-zero code when that
+// fails: nothing is served then.
+func (p *nps) mustRun() *server.Server {
+	srv, err := run()
+	if err != nil {
+		log.Error("nps failed to start", "err", err)
+		os.Exit(1)
+	}
+	p.srv.Store(srv)
+	return srv
+}
+
+// run starts the server as the configuration says.
+func run() (*server.Server, error) {
+	install.StartUpdate()
 	cfg := servercfg.Current()
-	server.SetWebHandler(routers.Init())
-	server.StartIPRegisterServer(routers.InitIPRegister())
-	if server.CanUpdateSelf() {
+	db := file.New(runenv.GetRunPath())
+	closeStore, err := initPersistence(db, cfg)
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			closeStore()
+		}
+	}()
+	cert, err := crypt.LoadKeyPair(cfg.Bridge.CertFile, cfg.Bridge.KeyFile)
+	if err != nil {
+		log.Warn("bridge certificate not loaded, using a generated one", "file", cfg.Bridge.CertFile, "err", err)
+	}
+	identity, err := crypt.NewIdentity(cert)
+	if err != nil {
+		return nil, err
+	}
+	selectMode, err := bridge.ParseSelectMode(cfg.Bridge.SelectMode)
+	if err != nil {
+		cfgLog.Warn("invalid client select mode, using default", "value", cfg.Bridge.SelectMode)
+	}
+	//noinspection GoDfaErrorMayBeNotNil
+	log.Info("client select mode", "mode", selectMode.String())
+	accessLog, closeLog, err := openAccessLog(cfg.Log)
+	if err != nil {
+		cfgLog.Error("access log not opened", "file", cfg.Log.Access, "err", err)
+	}
+	closeAccessLog = func() { closeLog(); closeStore() }
+	coreEntry, shapingSrc, err := newCoreEntry(db, cfg)
+	if err != nil {
+		return nil, err
+	}
+	var shapingStatus server.ShapingStatusFunc
+	var shapingReload func(context.Context) error
+	if shapingSrc != nil {
+		shapingStatus = func() (string, shapebundle.Status) { return shapingSrc.Kind(), shapingSrc.Status() }
+		shapingReload = shapingSrc.Reload
+	}
+	//noinspection GoResourceLeak
+	srv := server.New(db, server.Config{
+		CoreEntry:           coreEntry,
+		ShapingStatus:       shapingStatus,
+		ShapingReload:       shapingReload,
+		AccessLog:           accessLog,
+		DisconnectTimeout:   cfg.Runtime.DisconnectTimeout,
+		SecureMode:          cfg.Security.SecureMode,
+		SelectMode:          selectMode,
+		DisableRemoteUpdate: *noUpdate || db.JsonDb.ClusterEnabled(),
+		LatestVersion:       install.LatestVersion,
+		AllowedPorts:        ports.ParseAllowed(cfg.Feature.AllowPorts),
+		Identity:            identity,
+		Transports: bridge.Transports{
+			TCP:  cfg.Bridge.ServerTCPEnabled,
+			TLS:  cfg.Bridge.ServerTLSEnabled,
+			WS:   cfg.Bridge.ServerWSEnabled,
+			WSS:  cfg.Bridge.ServerWSSEnabled,
+			KCP:  cfg.Bridge.ServerKCPEnabled,
+			QUIC: cfg.Bridge.ServerQUICEnabled,
+		},
+	})
+	handler, err := routers.Init(db, identity, srv)
+	if err != nil {
+		return nil, err
+	}
+	srv.SetWebHandler(handler)
+	srv.AddConfigApplier(routers.ConfigApplier(db, identity, srv, srv.SetWebHandler))
+	srv.SetIPRegisterHandler(routers.InitIPRegister(db, identity, srv))
+	if srv.CanUpdateSelf() {
 		// query the latest release now, so that the dashboard knows it
 		install.LatestVersion()
 	}
-	task := &file.Tunnel{
-		Mode: "webServer",
+	slogx.Emit(context.Background(), log, &logevent.Started, "version", version.VERSION, "role", "nps", "pid", os.Getpid(), "file", servercfg.Path(), "min_client_version", srv.Bridge().MinClientVersion())
+	server.ApplyNTP(cfg)
+	if err := connection.InitConnectionService(); err != nil {
+		return nil, err
 	}
-	if cfg.Security.SecureMode {
-		bridge.ServerSecureMode = true
-	}
-	logs.Info("the config path is: %s", servercfg.Path())
-	logs.Info("the version of server is %s, allow client core version to be %s", version.VERSION, version.GetMinVersion(bridge.ServerSecureMode))
-	_ = bridge.SetClientSelectMode(cfg.Bridge.SelectMode)
-	ntpServer := cfg.App.NTPServer
-	ntpInterval := cfg.App.NTPInterval
-	common.SetNtpServer(ntpServer)
-	common.SetNtpInterval(time.Duration(ntpInterval) * time.Minute)
-	go common.SyncTime()
-	connection.InitConnectionService()
-	//crypt.InitTls(filepath.Join(common.GetRunPath(), "conf", "server.pem"), filepath.Join(common.GetRunPath(), "conf", "server.key"))
-	cert, ok := common.LoadCert(cfg.Bridge.CertFile, cfg.Bridge.KeyFile)
-	if !ok {
-		logs.Info("Using randomly generated certificate.")
-	}
-	crypt.InitTls(cert)
-	tool.InitAllowPort()
-	tool.StartSystemInfo()
-	timeout := cfg.Runtime.DisconnectTimeout
-	bridge.ServerKcpEnable = cfg.Bridge.ServerKCPEnabled
-	bridge.ServerQuicEnable = cfg.Bridge.ServerQUICEnabled
-	bridge.ServerTcpEnable = cfg.Bridge.ServerTCPEnabled
-	bridge.ServerTlsEnable = cfg.Bridge.ServerTLSEnabled
-	bridge.ServerWsEnable = cfg.Bridge.ServerWSEnabled
-	bridge.ServerWssEnable = cfg.Bridge.ServerWSSEnabled
+	legacy.SetPingInterval(time.Duration(cfg.Network.MuxPingInterval) * time.Second)
+	stats.StartSystemInfo()
+	file.ReportGeoData()
 	go file.WatchAccessLists(context.Background(), time.Minute)
-	go server.StartNewServer(task, timeout)
+	started = true
+	if err := srv.Start(context.Background()); err != nil {
+		_ = closeServer(srv)
+		return nil, err
+	}
+	return srv, nil
+}
+
+// closeAccessLog closes the access_log file of the running server.
+var closeAccessLog = func() {}
+
+// closeServer closes srv, then the access log it writes to.
+func closeServer(srv *server.Server) error {
+	err := srv.Close()
+	closeAccessLog()
+	return err
 }

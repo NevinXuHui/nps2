@@ -1,19 +1,24 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"math/rand"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/netx/forwarded"
+	"github.com/djylb/nps/lib/auth"
+	"github.com/djylb/nps/lib/clock"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/logevent"
 	"github.com/djylb/nps/lib/servercfg"
 	"github.com/djylb/nps/web/framework"
 	webservice "github.com/djylb/nps/web/service"
+	"github.com/djylb/slogx"
 )
 
 func (a *App) LoginVerify(c Context) {
@@ -30,7 +35,7 @@ func (a *App) LoginVerify(c Context) {
 	setSession(c, "login_nonce", nonce)
 
 	username := requestString(c, "username")
-	ip := requestVisitorIP(c, cfg)
+	ip := VisitorIP(c, cfg)
 
 	isIPBan := loginPolicy.IsIPBanned(ip)
 	isUserBan := loginPolicy.IsUserBanned(username)
@@ -47,8 +52,12 @@ func (a *App) LoginVerify(c Context) {
 		}
 		captchaVerified = framework.VerifyCaptcha(captchaID, captchaCode)
 		if isIPBan || (!captchaVerified && totpCode == "") || (!captchaVerified && isUserBan) {
-			logs.Warn("Captcha failed for user %s from %s", username, ip)
-			loginPolicy.RecordFailure(ip, true)
+			reason := "bad_captcha"
+			if isIPBan {
+				reason = "banned"
+			}
+			loginFailed(ip, username, reason)
+			loginPolicy.RecordIPFailure(ip)
 			setSession(c, "login_nonce", nonce)
 			ajaxWithNonce(c, "the verification code is wrong, please get it again and try again", 0, nonce)
 			return
@@ -59,11 +68,11 @@ func (a *App) LoginVerify(c Context) {
 	if ((isUserBan && cfg.Security.SecureMode) || cfg.Security.ForcePoW || !captchaVerified || isIPBan) && cfg.Security.PoWBits > 0 {
 		powX := requestString(c, "powx")
 		bits := requestIntValue(c, "bits")
-		if bits != cfg.Security.PoWBits || !common.ValidatePoW(cfg.Security.PoWBits, rawPassword, powX) {
-			logs.Warn("PoW failed for user %s from %s", username, ip)
-			loginPolicy.RecordFailure(ip, true)
+		if bits != cfg.Security.PoWBits || !auth.ValidatePoW(cfg.Security.PoWBits, rawPassword, powX) {
+			loginFailed(ip, username, "bad_pow")
+			loginPolicy.RecordIPFailure(ip)
 			if !captchaVerified {
-				loginPolicy.RecordFailure(username, true)
+				loginPolicy.RecordUserFailure(username, ip)
 			}
 			setSession(c, "login_nonce", nonce)
 			ajaxWithNonceBits(c, "pow verification failed", 0, nonce, cfg.Security.PoWBits)
@@ -71,36 +80,36 @@ func (a *App) LoginVerify(c Context) {
 		}
 	}
 
-	payload, err := crypt.ParseLoginPayload(rawPassword)
+	payload, err := a.Identity.ParseLoginPayload(rawPassword)
 	if err != nil {
-		logs.Warn("Decrypt error for user %s from %s: %v", username, ip, err)
-		loginPolicy.RecordFailure(ip, true)
+		loginFailed(ip, username, "malformed", "err", err)
+		loginPolicy.RecordIPFailure(ip)
 		if !captchaVerified {
-			loginPolicy.RecordFailure(username, true)
+			loginPolicy.RecordUserFailure(username, ip)
 		}
-		cert, _ := crypt.GetRSAPublicKeyPEM()
+		cert, _ := a.Identity.RSAPublicKeyPEM()
 		ajaxWithNonceCert(c, "decrypt error", 0, nonce, cert)
 		return
 	}
 
 	storedNonce, _ := stored.(string)
 	if storedNonce == "" || storedNonce != payload.Nonce {
-		logs.Warn("Invalid nonce for user %s from %s", username, ip)
-		loginPolicy.RecordFailure(ip, true)
+		loginFailed(ip, username, "bad_nonce")
+		loginPolicy.RecordIPFailure(ip)
 		if !captchaVerified {
-			loginPolicy.RecordFailure(username, true)
+			loginPolicy.RecordUserFailure(username, ip)
 		}
 		ajaxWithNonce(c, "invalid nonce", 0, nonce)
 		return
 	}
 
 	if cfg.Security.SecureMode {
-		nowMillis := common.TimeNow().UnixMilli()
+		nowMillis := clock.Now().UnixMilli()
 		if payload.Timestamp < nowMillis-settings.MaxSkew || payload.Timestamp > nowMillis+settings.MaxSkew {
-			logs.Warn("Timestamp expired for user %s from %s", username, ip)
-			loginPolicy.RecordFailure(ip, true)
+			loginFailed(ip, username, "expired")
+			loginPolicy.RecordIPFailure(ip)
 			if !captchaVerified {
-				loginPolicy.RecordFailure(username, true)
+				loginPolicy.RecordUserFailure(username, ip)
 			}
 			ajaxWithNonceTimestamp(c, "timestamp expired", 0, nonce, nowMillis)
 			return
@@ -108,21 +117,20 @@ func (a *App) LoginVerify(c Context) {
 	}
 
 	time.Sleep(time.Millisecond * time.Duration(rand.Intn(20)))
-	if a.doLogin(c, username, payload.Password, totpCode, true) {
-		logs.Info("Login success for user %s from %s", username, ip)
+	reason := a.doLogin(c, username, payload.Password, totpCode)
+	if reason == "" {
+		slogx.Emit(context.Background(), log, &logevent.LoginOK, "src_ip", ip, "user", username)
 		deleteSession(c, "login_nonce")
-		a.Emit(c, Event{
-			Name:     "session.login",
-			Resource: "session",
-			Action:   "login",
-			Fields:   map[string]interface{}{"username": username},
-		})
 		ajax(c, "login success", 1)
 		return
 	}
 
-	logs.Warn("Login failed for user %s from %s", username, ip)
-	loginPolicy.RecordFailure(username, true)
+	loginFailed(ip, username, reason)
+	loginPolicy.RecordUserFailure(username, ip)
+	if reason == "setup_required" {
+		ajaxWithNonce(c, "admin login is not set up: set web_username and web_password in nps.conf, then restart or reload", 0, nonce)
+		return
+	}
 	ajaxWithNonce(c, "username or password incorrect", 0, nonce)
 }
 
@@ -150,9 +158,9 @@ func (a *App) RegisterUser(c Context) {
 		return
 	}
 
-	payload, err := crypt.ParseLoginPayload(password)
+	payload, err := a.Identity.ParseLoginPayload(password)
 	if err != nil {
-		cert, _ := crypt.GetRSAPublicKeyPEM()
+		cert, _ := a.Identity.RSAPublicKeyPEM()
 		ajaxWithNonceCert(c, "decrypt error", 0, nonce, cert)
 		return
 	}
@@ -164,7 +172,7 @@ func (a *App) RegisterUser(c Context) {
 	}
 
 	if cfg.Security.SecureMode {
-		nowMillis := common.TimeNow().UnixMilli()
+		nowMillis := clock.Now().UnixMilli()
 		maxSkew := a.loginPolicy().Settings().MaxSkew
 		if payload.Timestamp < nowMillis-maxSkew || payload.Timestamp > nowMillis+maxSkew {
 			ajaxWithNonceTimestamp(c, "timestamp expired", 0, nonce, nowMillis)
@@ -190,35 +198,37 @@ func (a *App) RegisterUser(c Context) {
 	if len(result.ClientIDs) > 0 {
 		clientID = result.ClientIDs[0]
 	}
-	a.Emit(c, Event{
-		Name:     "client.registered",
-		Resource: "client",
-		Action:   "register",
-		Fields:   map[string]interface{}{"client_id": clientID, "username": result.Username, "subject_id": result.SubjectID},
-	})
+	auditNote(c, result.Username, clientID)
 	ajax(c, "register success", 1)
 }
 
 func (a *App) LogoutRedirect(c Context) {
-	a.Emit(c, Event{
-		Name:     "session.logout",
-		Resource: "session",
-		Action:   "logout",
-	})
+	logLogout(c, a.currentConfig())
 	_ = clearSessionIdentity(c)
 	deleteSession(c, "login_nonce")
 	c.Redirect(302, joinBase(a.currentConfig().Web.BaseURL, "/login/index"))
 }
 
-func (a *App) doLogin(c Context, username, password, totp string, explicit bool) bool {
+// loginFailed writes the login_failed event of a login from ip as user.
+func loginFailed(ip, user, reason string, args ...any) {
+	slogx.Emit(context.Background(), log, &logevent.LoginFailed, append([]any{"src_ip", ip, "user", user, "reason", reason}, args...)...)
+}
+
+// logLogout notes that the user of c logged out.
+func logLogout(c Context, cfg *servercfg.Snapshot) {
+	if user := actorName(c); user != "" {
+		log.Info("logout", "src_ip", VisitorIP(c, cfg), "user", user)
+	}
+}
+
+// doLogin logs the user in and returns "", or returns why the login failed.
+func (a *App) doLogin(c Context, username, password, totp string) string {
 	cfg := a.currentConfig()
 	loginPolicy := a.loginPolicy()
-	loginPolicy.Clean(false)
+	ip := VisitorIP(c, cfg)
 
-	ip := requestVisitorIP(c, cfg)
-
-	if explicit && loginPolicy.IsIPBanned(ip) {
-		return false
+	if loginPolicy.IsIPBanned(ip) {
+		return "banned"
 	}
 
 	identity, err := a.Services.Auth.Authenticate(webservice.AuthenticateInput{
@@ -227,35 +237,53 @@ func (a *App) doLogin(c Context, username, password, totp string, explicit bool)
 		TOTP:     totp,
 	})
 	if err != nil {
-		if !errors.Is(err, webservice.ErrInvalidCredentials) {
-			logs.Warn("Authentication error for user %s from %s: %v", username, ip, err)
+		loginPolicy.RecordIPFailure(ip)
+		if errors.Is(err, webservice.ErrAdminSetupRequired) {
+			return "setup_required"
 		}
-		loginPolicy.RecordFailure(ip, explicit)
-		return false
+		if !errors.Is(err, webservice.ErrInvalidCredentials) {
+			log.Warn("authentication error", "src_ip", ip, "user", username, "err", err)
+			return "error"
+		}
+		return "bad_password"
 	}
 
 	if err := applySessionIdentity(c, identity); err != nil {
-		logs.Error("Login of user %s from %s succeeded but the session could not be saved: %v", username, ip, err)
-		return false
+		log.Error("login session not saved", "src_ip", ip, "user", username, "err", err)
+		return "session_failed"
 	}
-	a.system().RegisterManagementAccess(c.ClientIP(), identity.ClientIDs, identity.IsAdmin)
+	a.system().RegisterManagementAccess(ip, identity.ClientIDs, identity.IsAdmin)
 
-	loginPolicy.RemoveBan(ip)
-	return true
+	loginPolicy.ClearUserFailures(username)
+	return ""
 }
 
-// requestVisitorIP returns the address of the visitor: the peer, or the
-// X-Real-IP header a trusted proxy sets.
-func requestVisitorIP(c Context, cfg *servercfg.Snapshot) string {
-	ip := requestRemoteIP(c)
-	httpOnlyPass := cfg.Auth.HTTPOnlyPass
-	if (cfg.Auth.AllowXRealIP && common.IsTrustedProxy(cfg.Auth.TrustedProxyIPs, ip)) ||
-		(httpOnlyPass != "" && c.RequestHeader("X-NPS-Http-Only") == httpOnlyPass) {
-		if realIP := c.RequestHeader("X-Real-IP"); realIP != "" {
-			ip = realIP
-		}
+// VisitorIP returns the address of the visitor of a web request: the peer,
+// or the X-Real-IP header a trusted proxy sets, or that a request carrying
+// the HTTP-only pass sets. A header value that is not an IP address, with or
+// without a port, is ignored. It is the one resolver of the visitor address
+// for the web interface; gin's own ClientIP is not used.
+func VisitorIP(c Context, cfg *servercfg.Snapshot) string {
+	peer, err := netip.ParseAddrPort(c.RemoteAddr())
+	if err != nil {
+		return requestRemoteIP(c)
 	}
-	return ip
+	var trusted *forwarded.PrefixSet
+	switch httpOnlyPass := cfg.Auth.HTTPOnlyPass; {
+	case httpOnlyPass != "" && c.RequestHeader("X-NPS-Http-Only") == httpOnlyPass:
+		trusted = auth.AnyAddress
+	case cfg.Auth.AllowXRealIP:
+		trusted = cfg.Auth.TrustedProxies
+	}
+	if trusted == nil {
+		return peer.Addr().Unmap().String()
+	}
+	r := forwarded.Resolver{Trusted: trusted, Header: forwarded.HeaderXRealIP}
+	var header map[string][]string
+	if v := c.RequestHeader("X-Real-IP"); v != "" {
+		header = map[string][]string{"X-Real-Ip": {v}}
+	}
+	return r.Resolve(peer, header).Addr.Addr().String()
 }
 
 func requestRemoteIP(c Context) string {

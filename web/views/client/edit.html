@@ -41,21 +41,38 @@
                     <details class="resource-section resource-advanced">
                         <summary><span langtag="section-transport"></span></summary>
                         <div class="resource-section-body">
-                            <div class="form-group" id="config_conn_allow">
-                                <label class="control-label font-bold" langtag="word-connectbyconfig"></label>
-                                <div class="col-sm-12">
-                                    <select class="form-control selectpicker" name="config_conn_allow">
-                                        <option {{if eq true .c.ConfigConnAllow}}selected{{end}}  value="1" langtag="word-yes"></option>
-                                        <option {{if eq false .c.ConfigConnAllow}}selected{{end}} value="0" langtag="word-no"></option>
-                                    </select>
-                                </div>
-                            </div>
                             <div class="form-group" id="compress">
                                 <label class="control-label font-bold" langtag="word-compress"></label>
                                 <div class="col-sm-12">
                                     <select class="form-control selectpicker" name="compress">
-                                        <option {{if eq false .c.Cnf.Compress}}selected{{end}} value="0" langtag="word-no"></option>
-                                        <option {{if eq true .c.Cnf.Compress}}selected{{end}}  value="1" langtag="word-yes"></option>
+                                        <option {{if not .c.Cnf.Compress}}selected {{end}}langtag="word-compressoff" value="0"></option>
+                                        <option {{if and .c.Cnf.Compress (or (eq "" .c.Cnf.CompressAlg) (eq "snappy" .c.Cnf.CompressAlg))}}selected {{end}}value="snappy">snappy</option>
+                                        <option {{if and .c.Cnf.Compress (eq "zstd" .c.Cnf.CompressAlg)}}selected {{end}}value="zstd">zstd</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group" id="scheduler_down">
+                                <label class="control-label font-bold" langtag="word-schedulerdown"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="scheduler_down">
+                                        <option {{if eq "affinity" .c.Cnf.SchedulerDown}}selected {{end}}value="affinity" langtag="word-sched-affinity-default"></option>
+                                        <option {{if eq "session_affinity" .c.Cnf.SchedulerDown}}selected {{end}}value="session_affinity" langtag="word-sched-session-affinity"></option>
+                                        <option {{if eq "spread_eta" .c.Cnf.SchedulerDown}}selected {{end}}value="spread_eta" langtag="word-sched-spread-eta"></option>
+                                        <option {{if eq "spread_round_robin" .c.Cnf.SchedulerDown}}selected {{end}}value="spread_round_robin" langtag="word-sched-spread-round-robin"></option>
+                                        <option {{if eq "spread_rate_weighted" .c.Cnf.SchedulerDown}}selected {{end}}value="spread_rate_weighted" langtag="word-sched-spread-rate-weighted"></option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group" id="scheduler_up">
+                                <label class="control-label font-bold" langtag="word-schedulerup"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="scheduler_up">
+                                        <option {{if eq "" .c.Cnf.SchedulerUp}}selected {{end}}value="" langtag="word-schedulerclient"></option>
+                                        <option {{if eq "affinity" .c.Cnf.SchedulerUp}}selected {{end}}value="affinity" langtag="word-sched-affinity"></option>
+                                        <option {{if eq "session_affinity" .c.Cnf.SchedulerUp}}selected {{end}}value="session_affinity" langtag="word-sched-session-affinity"></option>
+                                        <option {{if eq "spread_eta" .c.Cnf.SchedulerUp}}selected {{end}}value="spread_eta" langtag="word-sched-spread-eta"></option>
+                                        <option {{if eq "spread_round_robin" .c.Cnf.SchedulerUp}}selected {{end}}value="spread_round_robin" langtag="word-sched-spread-round-robin"></option>
+                                        <option {{if eq "spread_rate_weighted" .c.Cnf.SchedulerUp}}selected {{end}}value="spread_rate_weighted" langtag="word-sched-spread-rate-weighted"></option>
                                     </select>
                                 </div>
                             </div>
@@ -68,6 +85,18 @@
                                     </select>
                                 </div>
                             </div>
+                            {{if .shaping_enabled}}
+                            <details class="form-group" id="advanced_shaping">
+                                <summary class="control-label font-bold" langtag="word-advanced"></summary>
+                                <label class="control-label font-bold" langtag="word-shaping"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control" name="shaping">
+                                        <option {{if not .c.Cnf.Shaping}}selected {{end}}value="0" langtag="word-no"></option>
+                                        <option {{if .c.Cnf.Shaping}}selected {{end}}value="1" langtag="word-yes"></option>
+                                    </select>
+                                </div>
+                            </details>
+                            {{end}}
                         </div>
                     </details>
                     <details class="resource-section resource-advanced">
@@ -98,7 +127,7 @@
                             <div class="form-group" id="time_limit">
                                 <label class="control-label font-bold" langtag="word-timelimit"></label>
                                 <div class="col-sm-12">
-                                    <input class="form-control" id="time_limit_input" langtag="info-unrestricted" name="time_limit" placeholder="" type="text" value="{{.c.Flow.TimeLimit}}">
+                                    <input class="form-control" id="time_limit_input" langtag="info-unrestricted" name="time_limit" placeholder="" type="datetime-local" data-default="" value="{{if not .c.Flow.TimeLimit.IsZero}}{{.c.Flow.TimeLimit.Local.Format "2006-01-02T15:04"}}{{end}}">
                                     <span class="help-block m-b-none" langtag="info-timelimit"></span>
                                 </div>
                             </div>
@@ -140,6 +169,15 @@
                     <details class="resource-section resource-advanced">
                         <summary><span langtag="section-access"></span></summary>
                         <div class="resource-section-body">
+                            <div class="form-group" id="config_conn_allow">
+                                <label class="control-label font-bold" langtag="word-connectbyconfig"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="config_conn_allow">
+                                        <option {{if eq true .c.ConfigConnAllow}}selected{{end}}  value="1" langtag="word-yes"></option>
+                                        <option {{if eq false .c.ConfigConnAllow}}selected{{end}} value="0" langtag="word-no"></option>
+                                    </select>
+                                </div>
+                            </div>
                             <div class="form-group" id="u">
                                 <label class="control-label font-bold" langtag="word-basicusername"></label>
                                 <div class="col-sm-12">

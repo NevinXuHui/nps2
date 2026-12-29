@@ -1,237 +1,296 @@
 package install
 
 import (
-	"crypto/sha256"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
+
+	"github.com/djylb/nps/lib/logevent"
+	"github.com/djylb/slogx"
+
+	"github.com/djylb/selfupdate"
+	"github.com/djylb/selfupdate/releasesrc"
 )
 
-// geoRepo publishes the geoip.dat and geosite.dat the access lists use.
-const geoRepo = "Loyalsoldier/v2ray-rules-dat"
+var geoLog = slogx.Module("geo")
 
-// geoVersionFile, next to geoip.dat, records the release the geodata files
-// come from, so that the files of a package replace only older ones.
-const geoVersionFile = "geodata.version"
-
-// geoIPPath and geoSitePath are where nps keeps its geodata files; see
-// SetGeoDataPaths.
-var geoIPPath, geoSitePath string
-
-// SetGeoDataPaths sets where nps keeps its geodata files, for update to
-// refresh them from the release package.
-func SetGeoDataPaths(ipPath, sitePath string) {
-	geoIPPath, geoSitePath = ipPath, sitePath
+// GeoSource is where a geodata file is published: an asset of the latest
+// release of a repository, with the mirror templates tried when the release
+// site cannot be reached.
+type GeoSource struct {
+	// Repo is the owner/name of the repository.
+	Repo string
+	// Asset is the name of the file in the release.
+	Asset string
+	// Mirrors are the mirror templates; an empty slice means none.
+	Mirrors []string
 }
 
-func geoDataPaths(runPath string) (string, string) {
-	if geoIPPath != "" && geoSitePath != "" {
-		return geoIPPath, geoSitePath
-	}
-	return filepath.Join(runPath, "conf", "geoip.dat"), filepath.Join(runPath, "conf", "geosite.dat")
+// v2rayRulesDat publishes the geoip.dat and geosite.dat of geoip: and
+// geosite: rules, mirrored on jsDelivr from its release branch.
+func v2rayRulesDat(asset string) GeoSource {
+	return GeoSource{Repo: "Loyalsoldier/v2ray-rules-dat", Asset: asset, Mirrors: []string{
+		"https://cdn.jsdelivr.net/gh/{repo}@release/{file}",
+		"https://fastly.jsdelivr.net/gh/{repo}@release/{file}",
+		"https://gcore.jsdelivr.net/gh/{repo}@release/{file}",
+		"https://testingcf.jsdelivr.net/gh/{repo}@release/{file}",
+	}}
 }
 
-// GeoFile is one geodata file: its name in the release and its local path.
+// ipLocationASN publishes the AS number table of asn: rules. Its release
+// carries digests in the release API but no sha256sum files, so it has no
+// mirrors.
+var ipLocationASN = GeoSource{Repo: "sapics/ip-location-db", Asset: "origin-asn.csv", Mirrors: []string{}}
+
+// GeoFile is one geodata file: the name it is asked for by, where it is
+// published and its local path.
 type GeoFile struct {
-	Name string
-	Path string
+	// Name is geoip, geosite or asn.
+	Name   string
+	Source GeoSource
+	Path   string
 }
 
-// GeoFiles returns the geodata files kept at ipPath and sitePath.
-func GeoFiles(ipPath, sitePath string) []GeoFile {
-	return []GeoFile{{Name: "geoip.dat", Path: ipPath}, {Name: "geosite.dat", Path: sitePath}}
+// GeoFiles returns the geodata files kept at ipPath, sitePath and asnPath.
+func GeoFiles(ipPath, sitePath, asnPath string) []GeoFile {
+	return []GeoFile{
+		{Name: "geoip", Source: v2rayRulesDat("geoip.dat"), Path: ipPath},
+		{Name: "geosite", Source: v2rayRulesDat("geosite.dat"), Path: sitePath},
+		{Name: "asn", Source: ipLocationASN, Path: asnPath},
+	}
 }
 
-// GeoUpdate is the result of UpdateGeoData.
-type GeoUpdate struct {
-	// Version is the release the files now come from, "" when unknown.
+// GeoNames are the names geodata files are asked for by, in order.
+var GeoNames = []string{"geoip", "geosite", "asn"}
+
+// PickGeoFiles returns the files called names, in the order of files; "all"
+// names every file; blank names are ignored. Without names it returns geoip and the others that
+// exist: having a file is what turns its rules on, so only geoip is fetched
+// without being asked for.
+func PickGeoFiles(files []GeoFile, names ...string) ([]GeoFile, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n == "" {
+			continue
+		}
+		if n == "all" {
+			return files, nil
+		}
+		if !slices.ContainsFunc(files, func(f GeoFile) bool { return f.Name == n }) {
+			return nil, fmt.Errorf("unknown geodata %q, want %s or all", n, strings.Join(GeoNames, ", "))
+		}
+		want[n] = true
+	}
+	var out []GeoFile
+	for _, f := range files {
+		if len(want) == 0 {
+			if _, err := os.Stat(f.Path); err == nil || f.Name == "geoip" {
+				out = append(out, f)
+			}
+		} else if want[f.Name] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// GeoOutcome is what an update did to one geodata file.
+type GeoOutcome int
+
+const (
+	// GeoUpdated means the file was replaced, or installed.
+	GeoUpdated GeoOutcome = iota
+	// GeoUnchanged means the file already matched the release.
+	GeoUnchanged
+	// GeoFailed means the file was left as it was; GeoResult.Err says why.
+	GeoFailed
+)
+
+// GeoResult is the result of updating one geodata file.
+type GeoResult struct {
+	File    GeoFile
+	Outcome GeoOutcome
+	// Version is the release the file now comes from, "" when unknown.
 	Version string
-	// Updated lists the files that were replaced.
-	Updated []string
+	Err     error
 }
 
-// GeoDataVersion returns the release the geodata files next to ipPath come
-// from, "" when unknown.
-func GeoDataVersion(ipPath string) string {
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(ipPath), geoVersionFile))
+// GeoUpdate is the result of UpdateGeoData, one result per file.
+type GeoUpdate struct {
+	Files []GeoResult
+}
+
+// Err joins the errors of the files that failed; nil when none did.
+func (u GeoUpdate) Err() error {
+	var errs []error
+	for _, r := range u.Files {
+		if r.Outcome == GeoFailed {
+			errs = append(errs, fmt.Errorf("update %s: %w", r.File.Name, r.Err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Changed reports whether any file was replaced.
+func (u GeoUpdate) Changed() bool {
+	return slices.ContainsFunc(u.Files, func(r GeoResult) bool { return r.Outcome == GeoUpdated })
+}
+
+// GeoStatus describes a geodata file on disk.
+type GeoStatus struct {
+	File GeoFile
+	// Version is the release the file comes from, "" when unknown.
+	Version string
+	Exists  bool
+	Size    int64
+	ModTime time.Time
+}
+
+// GeoStatusOf returns the state of each of files.
+func GeoStatusOf(files []GeoFile) []GeoStatus {
+	out := make([]GeoStatus, 0, len(files))
+	for _, f := range files {
+		st := GeoStatus{File: f, Version: GeoDataVersion(f.Path)}
+		if fi, err := os.Stat(f.Path); err == nil {
+			st.Exists, st.Size, st.ModTime = true, fi.Size(), fi.ModTime()
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// RemoveGeoData deletes f and its version record, which turns its rules
+// off at the next start. A missing file is no error.
+func RemoveGeoData(f GeoFile) error {
+	err := os.Remove(f.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	if verr := os.Remove(geoVersionPath(f.Path)); verr != nil && !errors.Is(verr, fs.ErrNotExist) && err == nil {
+		err = verr
+	}
+	return err
+}
+
+// geoVersionPath returns the file that records the release the geodata file
+// at path comes from.
+func geoVersionPath(path string) string { return path + ".version" }
+
+// GeoDataVersion returns the release the geodata file at path comes from, ""
+// when unknown.
+func GeoDataVersion(path string) string {
+	b, err := os.ReadFile(geoVersionPath(path))
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
 }
 
-func writeGeoDataVersion(ipPath, version string) error {
-	if version == "" {
-		return nil
-	}
-	return os.WriteFile(filepath.Join(filepath.Dir(ipPath), geoVersionFile), []byte(version+"\n"), 0o644)
+// UpdateGeoData downloads the latest release of each of files. A file whose
+// content already matches the release is left alone. Each file is checked
+// against its SHA-256 digest and replaced atomically, on its own: one that
+// fails leaves the others updated. done, if set, is called with the result
+// of each file as soon as it is known; Err of the result joins the errors
+// of the files.
+func UpdateGeoData(files []GeoFile, done func(GeoResult)) GeoUpdate {
+	return updateGeoData(newHTTPClient(), releasesrc.Endpoints{}, files, done)
 }
 
-// UpdateGeoData downloads the latest geoip.dat and geosite.dat to ipPath and
-// sitePath. A file whose content already matches the release is left alone.
-// Each file is checked against its SHA-256 digest and replaced atomically,
-// so that a reader never sees a partial file.
-func UpdateGeoData(ipPath, sitePath string) (*GeoUpdate, error) {
-	c := newHTTPClient()
-	files := GeoFiles(ipPath, sitePath)
-	res := &GeoUpdate{}
-	rl, verified, err := fetchLatestRelease(c, geoRepo)
+// updateGeoData is UpdateGeoData over the release site ep, with client c.
+// The mirrors of ep are replaced by those of each file's source.
+func updateGeoData(c *http.Client, ep releasesrc.Endpoints, files []GeoFile, done func(GeoResult)) GeoUpdate {
+	var res GeoUpdate
+	sources := map[string]*releasesrc.Source{}
+	for _, f := range files {
+		r := GeoResult{File: f}
+		src, err := geoReleaseSource(c, ep, f.Source, sources)
+		if err == nil {
+			r, err = updateGeoFile(src, f)
+		}
+		if err != nil {
+			r = GeoResult{File: f, Outcome: GeoFailed, Version: GeoDataVersion(f.Path), Err: err}
+			slogx.Emit(context.Background(), geoLog, &logevent.SourceFailed, "name", f.Name, "file", f.Path, "reason", "update_failed", "err", err)
+		}
+		res.Files = append(res.Files, r)
+		if done != nil {
+			done(r)
+		}
+	}
+	return res
+}
+
+// geoReleaseSource returns the release source of s, shared through sources
+// by the files of one repository so that its release is read once.
+func geoReleaseSource(c *http.Client, ep releasesrc.Endpoints, s GeoSource, sources map[string]*releasesrc.Source) (*releasesrc.Source, error) {
+	if src := sources[s.Repo]; src != nil {
+		return src, nil
+	}
+	ep.Mirrors = s.Mirrors
+	if ep.Mirrors == nil {
+		ep.Mirrors = []string{}
+	}
+	src, err := releasesrc.Release(s.Repo, ep, releasesrc.Config{Client: c})
 	if err != nil {
-		fmt.Println("Query latest geodata release failed:", err)
-		fmt.Println("Falling back to the CDN mirrors, checked against their published SHA-256 sums")
-		for _, f := range files {
-			updated, err := updateGeoFileFromMirrors(c, f)
-			if err != nil {
-				return res, fmt.Errorf("update %s: %w", f.Name, err)
-			}
-			if updated {
-				res.Updated = append(res.Updated, f.Path)
+		return nil, err
+	}
+	sources[s.Repo] = src
+	return src, nil
+}
+
+// updateGeoFile brings f to the latest release, read from the release API,
+// or from the sha256sum files of the mirrors when the API cannot be read.
+func updateGeoFile(src *releasesrc.Source, f GeoFile) (GeoResult, error) {
+	have := ""
+	if _, d, err := selfupdate.DigestFile(f.Path); err == nil {
+		have = hex.EncodeToString(d.SHA256[:])
+	}
+	var r releasesrc.Result
+	err := replaceGeoFile(f.Path, func(staged string) (bool, error) {
+		out, err := os.OpenFile(staged, os.O_RDWR|os.O_CREATE, 0o644)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = out.Close() }()
+		r = src.Pull(context.Background(), []releasesrc.Asset{{Dest: out, Name: f.Source.Asset, HaveDigest: have}})[0]
+		return !r.Unchanged && r.Err == nil, r.Err
+	})
+	if err != nil {
+		return GeoResult{}, err
+	}
+	version := r.Tag
+	if version == "latest" {
+		// A release that keeps one tag is versioned by when it was fetched,
+		// in the form of the geoip release tags, so versions compare. An
+		// unchanged file keeps the version it has.
+		version = time.Now().UTC().Format("200601021504")
+		if r.Unchanged {
+			if v := GeoDataVersion(f.Path); v != "" {
+				version = v
 			}
 		}
-		// The mirrors do not tell the release; an unknown version lets the
-		// files of the next package replace these.
-		_ = os.Remove(filepath.Join(filepath.Dir(ipPath), geoVersionFile))
+	}
+	res := GeoResult{File: f, Outcome: GeoUpdated, Version: version}
+	if r.Unchanged {
+		res.Outcome = GeoUnchanged
+		geoLog.Info("source up to date", "name", f.Name, "file", f.Path)
+	} else {
+		slogx.Emit(context.Background(), geoLog, &logevent.SourceUpdated, "name", f.Name, "file", f.Path)
+	}
+	if version == "" {
+		// The mirrors do not tell the release.
+		_ = os.Remove(geoVersionPath(f.Path))
 		return res, nil
 	}
-	if !verified {
-		fmt.Println("WARNING: the geodata release metadata was fetched without certificate verification")
-	}
-	for _, f := range files {
-		digest, err := rl.sha256(f.Name)
-		if err != nil {
-			return res, err
-		}
-		if digest == "" {
-			return res, fmt.Errorf("release %s publishes no SHA-256 digest for %s", rl.TagName, f.Name)
-		}
-		if sum, err := fileSHA256(f.Path); err == nil && sum == digest {
-			fmt.Println(f.Name, "is up to date")
-			continue
-		}
-		urls := []string{
-			fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", geoRepo, rl.TagName, f.Name),
-			fmt.Sprintf("https://cdn.jsdelivr.net/gh/%s@release/%s", geoRepo, f.Name),
-			fmt.Sprintf("https://fastly.jsdelivr.net/gh/%s@release/%s", geoRepo, f.Name),
-		}
-		if err := downloadGeoFile(c, urls, digest, f.Path); err != nil {
-			return res, fmt.Errorf("update %s: %w", f.Name, err)
-		}
-		res.Updated = append(res.Updated, f.Path)
-	}
-	res.Version = rl.TagName
-	if err := writeGeoDataVersion(ipPath, rl.TagName); err != nil {
-		return res, err
-	}
-	return res, nil
-}
-
-// updateGeoFileFromMirrors updates f from the CDN mirrors of the release
-// branch, checked against the sha256sum file published next to it. The
-// mirror may lag behind the latest release; a matching digest means the
-// content is the one it publishes.
-func updateGeoFileFromMirrors(c *httpClient, f GeoFile) (bool, error) {
-	var lastErr error
-	for _, base := range []string{"https://cdn.jsdelivr.net", "https://fastly.jsdelivr.net", "https://gcore.jsdelivr.net", "https://testingcf.jsdelivr.net"} {
-		url := fmt.Sprintf("%s/gh/%s@release/%s", base, geoRepo, f.Name)
-		digest, err := fetchSHA256Sum(c, url+".sha256sum")
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if sum, err := fileSHA256(f.Path); err == nil && sum == digest {
-			fmt.Println(f.Name, "is up to date")
-			return false, nil
-		}
-		if err := downloadGeoFile(c, []string{url}, digest, f.Path); err != nil {
-			lastErr = err
-			continue
-		}
-		return true, nil
-	}
-	return false, lastErr
-}
-
-// fetchSHA256Sum fetches a sha256sum file and returns its digest. It insists
-// on a verified certificate, since the digest is what authenticates the
-// download.
-func fetchSHA256Sum(c *httpClient, url string) (string, error) {
-	resp, err := c.verified.Get(url)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%s: status %d", url, resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if err != nil {
-		return "", err
-	}
-	sum, _, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
-	if raw, err := hex.DecodeString(sum); err != nil || len(raw) != sha256.Size {
-		return "", fmt.Errorf("%s: malformed digest", url)
-	}
-	return strings.ToLower(sum), nil
-}
-
-// downloadGeoFile downloads the first of urls that succeeds and matches
-// digest to dest, replacing it atomically.
-func downloadGeoFile(c *httpClient, urls []string, digest, dest string) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	tmp := dest + ".download"
-	defer func() { _ = os.Remove(tmp) }()
-	var errs []error
-	for _, url := range urls {
-		fmt.Println("Trying:", url)
-		if err := downloadArchive(c, url, tmp, digest); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", url, err))
-			continue
-		}
-		if err := renameFile(tmp, dest); err != nil {
-			return err
-		}
-		fmt.Println("Updated", dest)
-		return nil
-	}
-	return errors.Join(errs...)
-}
-
-// SyncGeoData copies the geodata files of an unpacked release in srcConf to
-// ipPath and sitePath when the release has newer ones than those in place,
-// or when a file is missing. Newer files from UpdateGeoData are kept.
-func SyncGeoData(srcConf, ipPath, sitePath string) error {
-	pkgVersion := GeoDataVersion(filepath.Join(srcConf, "geoip.dat"))
-	localVersion := GeoDataVersion(ipPath)
-	newer := pkgVersion != "" && pkgVersion > localVersion
-	copied := false
-	for _, f := range GeoFiles(ipPath, sitePath) {
-		src := filepath.Join(srcConf, f.Name)
-		if _, err := os.Stat(src); err != nil {
-			continue
-		}
-		if same, _ := sameFile(src, f.Path); same {
-			continue
-		}
-		if _, err := os.Stat(f.Path); err == nil && !newer {
-			continue
-		}
-		if err := copyGeoFile(src, f.Path); err != nil {
-			return fmt.Errorf("copy %s: %w", f.Name, err)
-		}
-		fmt.Println("Updated", f.Path, "from the release package")
-		copied = true
-	}
-	if copied && newer {
-		return writeGeoDataVersion(ipPath, pkgVersion)
-	}
-	return nil
+	return res, os.WriteFile(geoVersionPath(f.Path), []byte(version+"\n"), 0o644)
 }
 
 func sameFile(a, b string) (bool, error) {
@@ -246,43 +305,33 @@ func sameFile(a, b string) (bool, error) {
 	return os.SameFile(ai, bi), nil
 }
 
-// copyGeoFile copies src over dest through a temporary file, so that a
-// reader never sees a partial file.
-func copyGeoFile(src, dest string) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+// replaceGeoFile writes the new content of the file at path with write, to a
+// staged file next to it, and swaps it in unless write reports there is
+// nothing to replace, so that a reader sees either the
+// old file or the new one. An update interrupted by a crash is undone, or its
+// staged file deleted, by the next one.
+func replaceGeoFile(path string, write func(staged string) (bool, error)) error {
+	ctx := context.Background()
+	j := selfupdate.JournalFor(path)
+	if _, err := j.Recover(ctx); err != nil {
 		return err
 	}
-	tmp := dest + ".download"
-	defer func() { _ = os.Remove(tmp) }()
-	in, err := os.Open(src)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	st, err := j.Stage(ctx, selfupdate.ReplaceOptions{}, path)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
+	defer func() { _ = st.Abort(ctx, "write") }()
+	staged := st.Paths()[0]
+	if changed, err := write(staged); err != nil || !changed {
 		return err
 	}
-	_, err = io.Copy(out, in)
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	// A file that replaces another takes its permissions; a new one is
+	// readable by all.
+	if err := os.Chmod(staged, 0o644); err != nil {
 		return err
 	}
-	return renameFile(tmp, dest)
-}
-
-// fileSHA256 returns the hex SHA-256 of the file at path.
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return st.Replace(ctx)
 }

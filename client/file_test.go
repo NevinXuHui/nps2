@@ -12,9 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/djylb/nps/lib/model"
+
 	"github.com/djylb/netx"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/file"
 )
 
 func TestBasicAuth(t *testing.T) {
@@ -38,7 +39,6 @@ func TestBasicAuth(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			req, err := http.NewRequest(http.MethodGet, "/", nil)
@@ -106,7 +106,7 @@ func TestFileServerManagerStartAndCloseAll(t *testing.T) {
 	}
 
 	fsm := NewFileServerManager(context.Background())
-	tunnel := &file.Tunnel{
+	tunnel := &model.Tunnel{
 		ServerIp:  "127.0.0.1",
 		Port:      18080,
 		Ports:     "18080",
@@ -115,7 +115,7 @@ func TestFileServerManagerStartAndCloseAll(t *testing.T) {
 		StripPre:  "/files",
 		ReadOnly:  true,
 	}
-	fsm.StartFileServer(tunnel, "vkey")
+	fsm.StartFileServer(tunnel)
 	t.Cleanup(fsm.CloseAll)
 
 	listener, ok := waitListener(fsm, 2*time.Second)

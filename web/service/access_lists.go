@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/textutil"
 )
 
 // ErrInvalidAccessList is wrapped by the errors that report rejected rules
@@ -58,7 +58,7 @@ func (in AccessListInput) validate(scope acl.Scope) (accessLists, error) {
 }
 
 // applyTo stores the lists in l, compiled.
-func (v accessLists) applyTo(l *file.SourceLists, owner string) {
+func (v accessLists) applyTo(l *model.SourceLists, owner string) {
 	l.RegisteredOnly = v.registeredOnly
 	l.SetSourceLists(v.priority, v.black, v.white, v.scope, owner)
 }
@@ -74,7 +74,7 @@ func normalizeDestRules(raw string) (string, error) {
 }
 
 func splitRuleLines(text string) []string {
-	return common.SplitLines(text)
+	return textutil.SplitLines(text)
 }
 
 // joinRuleLines renders a list for a text area.

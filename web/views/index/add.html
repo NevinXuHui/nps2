@@ -1,7 +1,7 @@
 <div class="row tile">
     <div class="col-md-12 col-md-auto">
         <div class="ibox float-e-margins">
-            <h3 class="ibox-title" langtag="page-add"></h3>
+            <h3 class="ibox-title"><span langtag="page-add"></span> <span id="form-kind"></span></h3>
             <div class="ibox-content">
                 <form class="form-horizontal resource-form">
  {{if .cluster_enabled}}
@@ -36,8 +36,6 @@
                                         <span id="casesocks5" langtag="info-casesocks5"></span>
                                         <span id="casemixProxy" langtag="info-casemixproxy"></span>
                                         <span id="casesecret" langtag="info-casesecret"></span>
-                                        <span id="casep2p" langtag="info-casep2p"></span>
-                                        <span id="casefile" langtag="info-casefile"></span>
                                     </span>
                                     <select class="form-control selectpicker" id="type" name="type">
                                         <option value="tcp" langtag="scheme-tcp"></option>
@@ -46,15 +44,14 @@
                                         {{/*<option value="httpProxy" langtag="scheme-httpProxy"></option>*/}}
                                         {{/*<option value="socks5" langtag="scheme-socks5"></option>*/}}
                                         <option value="secret" langtag="scheme-secret"></option>
-                                        <option value="p2p" langtag="scheme-p2p"></option>
-                                        {{/*<option value="file" langtag="scheme-file"></option>*/}}
+
                                     </select>
                                 </div>
                             </div>
                             <div class="form-group" id="client_id">
                                 <label class="control-label font-bold" langtag="word-clientid"></label>
                                 <div class="col-sm-12">
-                                    <select class="form-control" name="client_id" data-live-search="true"></select>
+                                    <select class="form-control" name="client_id" data-live-search="true" required></select>
                                 </div>
                             </div>
                             <div class="form-group">
@@ -79,7 +76,8 @@
                             <div class="form-group" id="port">
                                 <label class="control-label font-bold" langtag="word-serverport"></label>
                                 <div class="col-sm-12">
-                                    <input class="form-control" langtag="info-suchasport" name="port" placeholder="" type="text">
+                                    <input class="form-control" langtag="info-suchasport" name="port" placeholder="" type="text" inputmode="text" autocomplete="off">
+                                    <span class="help-block m-b-none port-range-hint" langtag="info-portrange"></span>
                                 </div>
                             </div>
                             <div class="form-group" id="target_type">
@@ -95,8 +93,9 @@
                             <div class="form-group" id="target">
                                 <label class="control-label font-bold" langtag="word-target"></label>
                                 <div class="col-sm-12">
-                                    <textarea class="form-control" langtag="info-suchasiplist" name="target" placeholder="" rows="4"></textarea>
+                                    <textarea class="form-control" langtag="info-suchasiplist" name="target" placeholder="" rows="4" required></textarea>
                                     <span class="help-block m-b-none" langtag="info-targettunnel"></span>
+                                    <span class="help-block m-b-none port-range-hint" langtag="info-portrangetarget"></span>
                                 </div>
                             </div>
                             <div class="form-group" id="password">
@@ -117,22 +116,107 @@
                                     <span class="help-block m-b-none" langtag="word-enablesocks5proxy"></span>
                                 </div>
                             </div>
-                            <div class="form-group" id="local_path">
-                                <label class="control-label font-bold" langtag="word-localpath"></label>
+                        </div>
+                    </section>
+                    <details class="resource-section resource-advanced" data-section="compress">
+                        <summary><span langtag="section-transport"></span></summary>
+                        <div class="resource-section-body">
+                            <div class="form-group" id="compress_alg">
+                                <label class="control-label font-bold" langtag="word-compressalg"></label>
                                 <div class="col-sm-12">
-                                    <input class="form-control" langtag="info-suchaslocalpath" name="local_path" placeholder="" type="text">
-                                </div>
-                            </div>
-                            <div class="form-group" id="strip_pre">
-                                <label class="control-label font-bold" langtag="word-stripprefix"></label>
-                                <div class="col-sm-12">
-                                    <input class="form-control" langtag="info-suchasstripprefix" name="strip_pre" placeholder="" type="text">
+                                    <select class="form-control" name="compress">
+                                        <option value="" langtag="word-compressinherit"></option>
+                                        <option value="snappy">snappy</option>
+                                        <option value="zstd">zstd</option>
+                                        <option value="off" langtag="word-compressoff"></option>
+                                    </select>
+                                    <span class="help-block m-b-none" langtag="info-compressalg"></span>
                                 </div>
                             </div>
                         </div>
-                    </section>
-                    <details class="resource-section resource-advanced">
-                        <summary><span langtag="section-access"></span></summary>
+                    </details>
+                    <details class="resource-section resource-advanced" data-section="proxy">
+                        <summary><span langtag="section-backend"></span></summary>
+                        <div class="resource-section-body">
+                            {{if and .allow_local_proxy (or .isAdmin .allow_user_local)}}
+                            <div class="form-group" id="local_proxy">
+                                <label class="control-label font-bold" langtag="word-proxytolocal"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control" name="local_proxy">
+                                        <option langtag="word-no" value="0"></option>
+                                        <option langtag="word-yes" value="1"></option>
+                                    </select>
+                                    <span class="help-block m-b-none p2p-rate-hint" langtag="info-localproxysecret" style="display:none"></span>
+                                </div>
+                            </div>
+                            {{end}}
+                            <div class="form-group" id="no_relay">
+                                <label class="control-label font-bold" langtag="word-allowrelay"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="no_relay">
+                                        <option langtag="word-yes" value="0"></option>
+                                        <option langtag="word-no" value="1"></option>
+                                    </select>
+                                    <span class="help-block m-b-none" langtag="info-allowrelay"></span>
+                                </div>
+                            </div>
+                            <div class="form-group" id="proxy_protocol">
+                                <label class="control-label font-bold" langtag="word-proxyprotocol"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="proxy_protocol">
+                                        <option langtag="word-disable" value="0"></option>
+                                        <option langtag="word-proxyprotocolv1" value="1"></option>
+                                        <option langtag="word-proxyprotocolv2" value="2"></option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group" id="proxy_protocol_each">
+                                <label class="control-label font-bold" langtag="word-proxyprotocoleach"></label>
+                                <div class="col-sm-12">
+                                    <select class="form-control selectpicker" name="proxy_protocol_each">
+                                        <option langtag="word-firstpacket" value="0"></option>
+                                        <option langtag="word-everypacket" value="1"></option>
+                                    </select>
+                                    <span class="help-block m-b-none" langtag="info-proxyprotocoleach"></span>
+                                </div>
+                            </div>
+                            <div class="form-group" id="health_check">
+                                <label class="control-label font-bold" langtag="word-healthcheck"></label>
+                                <div class="col-sm-12">
+                                    <label><input name="health_check" type="checkbox" value="1"  onchange="toggleHealthCheck(this)"> <span langtag="word-healthcheckenable"></span></label>
+                                    <span class="help-block m-b-none" langtag="info-healthcheck"></span>
+                                </div>
+                                <div class="health-check-fields">
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthchecktype"></label>
+                                        <select class="form-control" name="health_check_type" onchange="toggleHealthCheck(this)">
+                                            <option value="tcp" >TCP</option>
+                                            <option value="http" >HTTP</option>
+                                            <option value="https" >HTTPS</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-sm-12 health-check-path">
+                                        <label class="control-label" langtag="word-healthcheckpath"></label>
+                                        <input class="form-control" name="health_check_path" type="text" value="/">
+                                    </div>
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthcheckinterval"></label>
+                                        <input class="form-control" name="health_check_interval" type="number" inputmode="numeric" min="1" step="1" value="10">
+                                    </div>
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthchecktimeout"></label>
+                                        <input class="form-control" name="health_check_timeout" type="number" inputmode="numeric" min="1" step="1" value="3">
+                                    </div>
+                                    <div class="col-sm-12">
+                                        <label class="control-label" langtag="word-healthcheckmaxfail"></label>
+                                        <input class="form-control" name="health_check_max_fail" type="number" inputmode="numeric" min="1" step="1" value="3">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+                    <details class="resource-section resource-advanced" data-section="auth">
+                        <summary><span langtag="section-auth"></span></summary>
                         <div class="resource-section-body">
                             <div class="form-group" id="auth">
                                 <label class="control-label font-bold" langtag="word-auth"></label>
@@ -141,6 +225,11 @@
                                     <span class="help-block m-b-none" langtag="info-targetauth"></span>
                                 </div>
                             </div>
+                        </div>
+                    </details>
+                    <details class="resource-section resource-advanced" data-section="acl">
+                        <summary><span langtag="section-acl"></span></summary>
+                        <div class="resource-section-body">
                             <div class="form-group" id="iplistpriority">
                                 <label class="control-label font-bold" langtag="word-iplistpriority"></label>
                                 <div class="col-sm-12">
@@ -183,7 +272,8 @@
                                         <option langtag="word-whitelist" value="1"></option>
                                         <option langtag="word-blacklist" value="2"></option>
                                     </select>
-                                    <span class="help-block m-b-none" langtag="info-destacl"></span>
+                                    <span class="help-block m-b-none destacl-hint" langtag="info-destacl"></span>
+                                    <span class="help-block m-b-none secret-destacl-hint" langtag="info-destaclsecret" style="display:none"></span>
                                 </div>
                             </div>
                             <div class="form-group" id="dest_acl_rules">
@@ -195,7 +285,7 @@
                             </div>
                         </div>
                     </details>
-                    <details class="resource-section resource-advanced">
+                    <details class="resource-section resource-advanced" data-section="limits">
                         <summary><span langtag="section-limits"></span></summary>
                         <div class="resource-section-body">
                             {{if eq true .allow_connection_num_limit}}
@@ -231,6 +321,7 @@
                                 <div class="col-sm-12">
                                     <input class="form-control" langtag="info-unrestricted" name="flow_limit" placeholder="" type="text">
                                     <span class="help-block m-b-none" langtag="word-unit"></span>: M
+                                    <span class="help-block m-b-none p2p-rate-hint" langtag="info-p2pflowlimit" style="display:none"></span>
                                 </div>
                             </div>
                             {{end}}
@@ -243,32 +334,6 @@
                                 </div>
                             </div>
                             {{end}}
-                        </div>
-                    </details>
-                    <details class="resource-section resource-advanced">
-                        <summary><span langtag="section-transport"></span></summary>
-                        <div class="resource-section-body">
-                            {{if and .allow_local_proxy (or .isAdmin .allow_user_local)}}
-                            <div class="form-group" id="local_proxy">
-                                <label class="control-label font-bold" langtag="word-proxytolocal"></label>
-                                <div class="col-sm-12">
-                                    <select class="form-control" name="local_proxy">
-                                        <option langtag="word-no" value="0"></option>
-                                        <option langtag="word-yes" value="1"></option>
-                                    </select>
-                                </div>
-                            </div>
-                            {{end}}
-                            <div class="form-group" id="proxy_protocol">
-                                <label class="control-label font-bold" langtag="word-proxyprotocol"></label>
-                                <div class="col-sm-12">
-                                    <select class="form-control selectpicker" name="proxy_protocol">
-                                        <option langtag="word-disable" value="0"></option>
-                                        <option langtag="word-proxyprotocolv1" value="1"></option>
-                                        <option langtag="word-proxyprotocolv2" value="2"></option>
-                                    </select>
-                                </div>
-                            </div>
                         </div>
                     </details>
                     <div class="hr-line-dashed"></div>
@@ -289,32 +354,65 @@
 </div>
 
 <script>
+    function toggleHealthCheck(el) {
+        var group = $(el).closest("#health_check");
+        group.find(".health-check-fields").toggle(group.find("input[name='health_check']").prop("checked"));
+        group.find(".health-check-path").toggle(group.find("select[name='health_check_type']").val() !== "tcp");
+    }
+    $(function () { toggleHealthCheck($("#health_check input[name='health_check']")[0]); });
+</script>
+<script>
+    // A port range adds several tunnels at once; the server reports how many,
+    // and the message names the count in the page language.
+    $.ajaxPrefilter(function (options) {
+        if (String(options.url).indexOf('/index/add') < 0) return;
+        options.dataFilter = function (data) {
+            try {
+                var res = JSON.parse(data);
+                if (res && res.status && res.count > 1) {
+                    var text = languages['content'] && languages['content']['info-tunnelsadded'];
+                    text = text && (text[languages['current']] || text[languages['default']]);
+                    res.msg = (text || '{n} tunnels created').replace('{n}', res.count);
+                    return JSON.stringify(res);
+                }
+            } catch (e) {}
+            return data;
+        };
+    });
     var arr = []
-    arr["all"] = ["auth", "port", "target", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "mix_proxy", "local_path", "strip_pre", "proxy_protocol", "local_proxy", "client_id", "server_ip", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
-    arr["tcp"] = ["port", "target", "proxy_protocol", "local_proxy", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
-    arr["udp"] = ["port", "target", "proxy_protocol", "local_proxy", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
-    arr["mixProxy"] = ["auth", "port", "client_id", "server_ip", "mix_proxy", "dest_acl_mode", "dest_acl_rules", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["all"] = ["health_check", "auth", "port", "target", "password", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "mix_proxy", "proxy_protocol", "proxy_protocol_each", "local_proxy", "client_id", "server_ip", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["tcp"] = ["compress_alg", "health_check", "port", "target", "proxy_protocol", "local_proxy", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["udp"] = ["compress_alg", "port", "target", "proxy_protocol", "proxy_protocol_each", "local_proxy", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["mixProxy"] = ["compress_alg", "auth", "port", "client_id", "server_ip", "mix_proxy", "dest_acl_mode", "dest_acl_rules", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
     //arr["socks5"] = ["auth", "port", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit"]
     //arr["httpProxy"] = ["auth", "port", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit"]
-    arr["secret"] = ["target_type", "target", "password", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "local_proxy"]
-    arr["p2p"] = ["target_type", "target", "password", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "local_proxy"]
-    arr["file"] = ["port", "local_path", "strip_pre", "client_id", "server_ip", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "iplistpriority", "blackiplist", "whiteiplist", "registered_only"]
+    arr["secret"] = ["compress_alg", "password", "client_id", "flow_reset", "max_conn", "flow_limit", "upload_limit", "download_limit", "time_limit", "local_proxy", "no_relay", "dest_acl_mode", "dest_acl_rules"]
 
     function resetForm() {
         $(".form-group[id]").css("display", "none");
         $("#usecase span").css("display", "none");
         o = $("#type").val();
         $('#case' + o).css("display", "inline")
-        $('.p2p-rate-hint').toggle(o === 'p2p');
+        $('.p2p-rate-hint').toggle(o === 'secret');
+        $('.secret-destacl-hint').toggle(o === 'secret');
+        $('.destacl-hint').toggle(o !== 'secret');
+        $('.port-range-hint').toggle(o === 'tcp' || o === 'udp');
         for (var i = 0; i < arr[o].length; i++) {
             $("#" + arr[o][i]).css("display", "block")
         }
+        toggleProxyProtocolEach()
         toggleDestAclRules()
         refreshResourceSections($("form.resource-form"));
     }
 
+    function toggleProxyProtocolEach() {
+        var o = $("#type").val()
+        var on = (o === "udp" || o === "all") && $("select[name='proxy_protocol']").val() !== "0"
+        $("#proxy_protocol_each").css("display", on ? "block" : "none")
+    }
+
     function toggleDestAclRules() {
-        if ($("#type").val() != "mixProxy") {
+        if ($("#type").val() != "mixProxy" && $("#type").val() != "secret") {
             $("#dest_acl_rules").css("display", "none")
             return
         }
@@ -326,8 +424,15 @@
     $(function () {
         $("#type").val(('{{.type}}' == '') ? 'tcp' : '{{.type}}');
         resetForm()
+        applyResourceSectionDefaults($("form.resource-form"), $("#type").val())
+        formKind()
         $("#type").on("change", function () {
+            formKind()
             resetForm()
+            applyResourceSectionDefaults($("form.resource-form"), $("#type").val())
+        })
+        $("select[name='proxy_protocol']").on("change", function () {
+            toggleProxyProtocolEach()
         })
         $("select[name='dest_acl_mode']").on("change", function () {
             toggleDestAclRules()
@@ -338,7 +443,15 @@
     });
 
     function getClientList() {
-        const clientId = "{{if .t.Client.Id}}{{.t.Client.Id}}{{else}}{{.client_id}}{{end}}"; // 根据优先级选择
+        var preset = "{{if .t.Client.Id}}{{.t.Client.Id}}{{else}}{{.client_id}}{{end}}";
+        if (preset) return initClientPicker(preset);
+        // a sole client is picked for the user
+        $.post("{{.web_base_url}}/client/list", {order: "asc", offset: 0, limit: 2}, function (r) {
+            initClientPicker(r && r.total === 1 && r.rows.length ? String(r.rows[0].Id) : "");
+        }, "json").fail(function () { initClientPicker(""); });
+    }
+
+    function initClientPicker(clientId) {
         $("select[name='client_id']").selectpicker({
             liveSearch: true,
             source: {
@@ -399,5 +512,14 @@
             noneResultsText: languages['content']['bootstrap-select']['noneResultsText'][current]
         };
         getClientList();
+    }
+    // A new point-to-point tunnel goes on to the command of its visitor.
+    window.npsAddedURL = function (id) {
+        return $("#type").val() === "secret" ? "{{.web_base_url}}/index/launch?id=" + id : "";
+    };
+    // formKind names the tunnel kind in the page title.
+    function formKind() {
+        $("#form-kind").attr("langtag", "scheme-" + $("#type").val());
+        $("body").setLang(".ibox-title");
     }
 </script>

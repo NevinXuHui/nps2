@@ -21,8 +21,8 @@ func (result MutationResult) withCommand(id int64, err error) (MutationResult, e
 	return result, err
 }
 
-func queueAllClientFlowResets() (MutationResult, error) {
-	repo := DefaultBackend().repo()
+func (b Backend) QueueAllClientFlowResets() (MutationResult, error) {
+	repo := b.Repository
 	result := MutationResult{}
 	var failure error
 	repo.RangeClients(func(live *file.Client) bool {
@@ -34,13 +34,13 @@ func queueAllClientFlowResets() (MutationResult, error) {
 			failure = err
 			return false
 		}
-		id, err := queueResourceCommand(clientCommandNode(client, ""), "reset_flow", "clients", client.Id)
+		id, err := b.queueResourceCommand(b.clientCommandNode(client, ""), "reset_flow", "clients", client.Id)
 		result, failure = result.withCommand(id, err)
 		return failure == nil
 	})
 	if failure != nil {
 		return result, failure
 	}
-	id, err := queueResourceCommand(file.ClusterNode(), "reset_flow", "global", 0)
+	id, err := b.queueResourceCommand(b.ClusterNode(), "reset_flow", "global", 0)
 	return result.withCommand(id, err)
 }

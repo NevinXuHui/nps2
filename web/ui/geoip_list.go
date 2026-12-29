@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/textutil"
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 )
@@ -45,7 +45,7 @@ func geoIPList(name string, value any, rows int) geoIPListField {
 
 	var remaining []string
 	selectedCities := make(map[string]bool)
-	for _, line := range common.SplitLines(text) {
+	for _, line := range textutil.SplitLines(text) {
 		rule := strings.TrimSpace(line)
 		if i, ok := options[strings.ToLower(rule)]; ok {
 			field.Options[i].Selected = true

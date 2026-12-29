@@ -2,268 +2,193 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
-	"os"
+	"runtime/pprof"
+	"strconv"
 	"sync"
 	"time"
 
-	"github.com/djylb/holepunch"
-	"github.com/djylb/holepunch/portmapper"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/internal/coreproto/coreapi"
+	"github.com/djylb/nps/lib/acl"
 	"github.com/djylb/nps/lib/config"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/logs"
-	"github.com/djylb/nps/lib/mux"
-	"github.com/djylb/nps/lib/version"
-	"github.com/djylb/nps/server/proxy"
-	"github.com/quic-go/quic-go"
+	"github.com/djylb/nps/lib/logevent"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/proxy"
+	"github.com/djylb/slogx"
 )
-
-// ------------------------------
-// P2PManager
-// ------------------------------
 
 type Closer interface{ Close() error }
 
-// P2PManager runs the local sections of a visitor: their listeners, the
-// relay (secret) tunnel and one direct path per P2P task.
-type P2PManager struct {
-	ctx          context.Context
-	cancel       context.CancelFunc
-	pCancel      context.CancelFunc
-	mu           sync.Mutex
-	dialMu       sync.Mutex // serializes connecting the visitor tunnel
-	wg           sync.WaitGroup
-	cfg          *config.CommonConfig
-	uuid         string
-	secretConn   any
-	server       serverInfo          // of the bridge connection carrying secretConn
-	peers        map[string]*p2pPeer // by task password
+// SecretManager runs the point-to-point access sections of a visitor: their
+// listeners and one visitor per secret task (password) and conn_mode, which the sections with both share.
+type SecretManager struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	pCancel context.CancelFunc
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	cfg     *config.CommonConfig
+	// coreVisitor makes the access of a password.
+	coreVisitor  func(password, mode string, serverExit bool) coreapi.Visitor
+	coreRelease  func()                     // gives back the shared session of coreVisitor
+	visitors     map[string]coreapi.Visitor // by task password, conn_mode and local_proxy
 	proxyServers []Closer
-	mapper       *portmapper.Mapper
 }
 
-type P2pBridge struct {
-	mgr     *P2PManager
-	local   *config.LocalServer
-	peer    *p2pPeer // nil when the section does not use P2P
-	secret  bool
-	timeout time.Duration
-}
-
-func NewP2pBridge(mgr *P2PManager, l *config.LocalServer) *P2pBridge {
-	useP2P := l.Type != "secret" && !DisableP2P
-	if useP2P && Ver < version.P2PMinIndex {
-		logs.Warn("P2P needs protocol version %d or newer (running %d); local port %d relays only", version.P2PMinIndex, Ver, l.Port)
-		useP2P = false
-	}
-	b := &P2pBridge{
-		mgr:     mgr,
-		local:   l,
-		secret:  !useP2P || l.Fallback,
-		timeout: 5 * time.Second,
-	}
-	if useP2P {
-		b.peer = mgr.peer(l, b.secret)
-	}
-	return b
-}
-
-func NewP2PManager(pCtx context.Context, pCancel context.CancelFunc, cfg *config.CommonConfig) *P2PManager {
+// NewSecretManager runs local servers until pCtx ends. With AutoReconnect
+// off it gives up on the first failed server connection by calling pCancel;
+// the owner of pCtx decides what follows.
+func NewSecretManager(pCtx context.Context, pCancel context.CancelFunc, cfg *config.CommonConfig) *SecretManager {
 	ctx, cancel := context.WithCancel(pCtx)
-	mgr := &P2PManager{
+	mgr := &SecretManager{
 		ctx:     ctx,
 		cancel:  cancel,
 		pCancel: pCancel,
 		cfg:     cfg,
-		peers:   make(map[string]*p2pPeer),
-		mapper:  portmapper.New(portmapper.Config{Network: holepunch.SystemNetwork()}),
 	}
 	go func() {
 		<-pCtx.Done()
 		mgr.Close()
-		if !AutoReconnect {
-			os.Exit(1)
-		}
 	}()
 	return mgr
 }
 
-// peer returns the direct path of l's task, starting it on first use.
-func (mgr *P2PManager) peer(l *config.LocalServer, relay bool) *p2pPeer {
+func (mgr *SecretManager) visitor(l *config.LocalServer, mode string) coreapi.Visitor {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
-	p, ok := mgr.peers[l.Password]
-	if !ok {
-		p = newP2PPeer(mgr, l.Password, fmt.Sprintf("P2P local port %d", l.Port))
-		mgr.peers[l.Password] = p
-		if mgr.ctx.Err() == nil {
-			mgr.wg.Add(1)
-			go func() {
-				defer mgr.wg.Done()
-				p.run()
-			}()
-		}
+	// A link has one conn_mode and one exit: sections differing in them have
+	// their own.
+	key := l.Password + "\x00" + mode + "\x00" + strconv.FormatBool(l.LocalProxy)
+	if v, ok := mgr.visitors[key]; ok {
+		return v
 	}
-	if relay {
-		p.relay.Store(true)
+	if mgr.visitors == nil {
+		mgr.visitors = make(map[string]coreapi.Visitor)
 	}
-	return p
+	v := mgr.coreVisitor(l.Password, mode, l.LocalProxy)
+	mgr.visitors[key] = v
+	return v
 }
 
-func (mgr *P2PManager) getUUID() string {
-	mgr.mu.Lock()
-	defer mgr.mu.Unlock()
-	return mgr.uuid
+// secretAccess is the bridge of one local section's listeners: it opens
+// every link on the section's visitor.
+type secretAccess struct {
+	mode string
+	core coreapi.Visitor
+	ctx  context.Context
+	// compress is what the visitor asks of its nested streams, algorithms
+	// in order of preference; the provider's Hello decides (§7.2).
+	compress []string
 }
 
-// SendLinkInfo opens a connection to the task's target: over the direct path
-// when it is up, otherwise, or when opening a stream on it fails, over the
-// relay if the section allows it. A direct path that fails a connection
-// takes no new connections while it is checked; it is closed and punched
-// again only when its checks fail too. Without a relay the connection waits
-// up to the bridge timeout for a direct path.
-func (b *P2pBridge) SendLinkInfo(_ int, link *conn.Link, _ *file.Tunnel) (net.Conn, error) {
-	if link == nil {
-		return nil, errors.New("link is nil")
-	}
-	var directErr error
-	if b.peer != nil {
-		t := b.peer.active()
-		if t == nil && !b.secret {
-			ctx, cancel := context.WithTimeout(b.mgr.ctx, b.timeout)
-			t = b.peer.waitActive(ctx)
-			cancel()
-			if t == nil {
-				return nil, errors.New("timeout waiting for the P2P direct path")
-			}
-		}
-		if t != nil {
-			c, err := t.openLink(b.mgr.ctx, *link)
-			if err == nil {
-				logs.Trace("using the P2P direct path for %s", link.Host)
-				return c, nil
-			}
-			b.peer.suspect(t, err)
-			if !b.secret {
-				return nil, fmt.Errorf("P2P direct path: %w", err)
-			}
-			directErr = err
-			logs.Info("relaying connection to %s after the direct path failed", link.Host)
-		}
-	}
-	c, err := b.sendViaSecret(*link)
-	if err != nil && directErr != nil {
-		err = fmt.Errorf("%w (direct path: %v)", err, directErr)
-	}
-	return c, err
+// Session returns the access itself: there is one target whatever the client.
+func (a *secretAccess) Session(int) conn.ClientSession { return a }
+
+func (a *secretAccess) OpenLink(link *conn.Link, _ int) (net.Conn, error) {
+	r := coreRequest(link)
+	r.Compress = a.compress
+	return a.core.OpenLink(a.ctx, r)
 }
 
-func (b *P2pBridge) sendViaSecret(link conn.Link) (net.Conn, error) {
-	mgr := b.mgr
-	sc, err := mgr.getSecretConn()
-	if err != nil {
-		if AutoReconnect {
-			logs.Trace("getSecretConn failed, retrying: %v", err)
-		} else {
-			logs.Trace("getSecretConn failed: %v", err)
-			mgr.pCancel()
-		}
-		return nil, err
-	}
-	sendOK := false
-	defer func() {
-		if !sendOK {
-			_ = sc.Close()
-		}
-	}()
-	if _, err := sc.Write([]byte(crypt.Md5(b.local.Password))); err != nil {
-		logs.Error("secret write password failed: %v", err)
-		return nil, err
-	}
-	// The wrapper only writes to sc, which the deferred cleanup closes on failure.
-	//noinspection GoResourceLeak
-	if _, err := conn.NewConn(sc).SendInfo(&link, ""); err != nil {
-		logs.Trace("Secret SendInfo failed: %v", err)
-		return nil, err
-	}
-	if link.Option.NeedAck {
-		if err := conn.ReadACK(sc, b.timeout); err != nil {
-			logs.Trace("Secret ReadACK failed: %v", err)
-			return nil, err
-		}
-	}
-	sendOK = true
-	return sc, nil
-}
+func (a *secretAccess) IsServer() bool { return false }
 
-func (b *P2pBridge) IsServer() bool {
-	return false
-}
+// LinkCert is the certificate npc presents on the encrypted links its
+// visitors open.
+func (a *secretAccess) LinkCert() *tls.Certificate { return localCert() }
 
-func (b *P2pBridge) CliProcess(*conn.Conn, string) {
-	// no-op
-}
+// GlobalSource is nil: npc has no global source lists.
+func (a *secretAccess) GlobalSource() *acl.Source { return nil }
 
-func (mgr *P2PManager) StartLocalServer(l *config.LocalServer) error {
+func (a *secretAccess) CliProcess(*conn.Conn, string) {}
+
+func (mgr *SecretManager) StartLocalServer(l *config.LocalServer) (err error) {
 	if mgr.ctx.Err() != nil {
 		return errors.New("parent context canceled")
 	}
-	pb := NewP2pBridge(mgr, l)
+	mode := l.ConnMode
+	if mode == "" {
+		mode = config.ConnAuto
+	}
+	// The nested stream compresses, not the listener: its Client asks for none.
+	pb := &secretAccess{mode: mode, core: mgr.visitor(l, mode), ctx: mgr.ctx,
+		compress: model.ResolveCompress(mgr.cfg.Client, model.CompressDefault)}
+	ip := l.Ip
+	if ip == "" {
+		ip = "0.0.0.0"
+	}
 
-	task := &file.Tunnel{
+	task := &model.Tunnel{
 		Port:     l.Port,
-		ServerIp: "0.0.0.0",
+		ServerIp: ip,
 		Status:   true,
-		Client: &file.Client{
-			Cnf: &file.Config{
-				U:        "",
-				P:        "",
-				Compress: mgr.cfg.Client.Cnf.Compress,
+		Client: &model.Client{
+			Cnf: &model.Config{
+				U: "",
+				P: "",
 			},
 			Status:    true,
 			IsConnect: true,
 			RateLimit: 0,
-			Flow:      &file.Flow{},
+			Flow:      &model.Flow{},
 		},
-		HttpProxy:   true,
-		Socks5Proxy: true,
-		Flow:        &file.Flow{},
-		Target: &file.Target{
+		MultiAccount: localAccounts(l),
+		HttpProxy:    l.Type != config.LocalSOCKS5,
+		Socks5Proxy:  l.Type != config.LocalHTTP,
+		Flow:         &model.Flow{},
+		Target: &model.Target{
 			TargetStr:  l.Target,
 			LocalProxy: l.LocalProxy,
 		},
 	}
 
+	defer func() {
+		if err == nil {
+			target := l.Target
+			if target == "" {
+				target = "(tunnel default)"
+			}
+			log.Info("local access ready, server is reached on first use", "route", l.Type+":"+strconv.Itoa(l.Port),
+				"listen", net.JoinHostPort(ip, strconv.Itoa(l.Port)), "target", target, "conn_mode", mode)
+		}
+	}()
 	switch l.Type {
-	case "p2ps":
+	case config.LocalMixed, config.LocalSOCKS5, config.LocalHTTP:
+		// socks5 and http are the mixed listener with the other protocol off.
 		task.Mode = "mixProxy"
 		// serve owns the server and closes it on failure or shutdown.
 		//noinspection GoResourceLeak
-		return mgr.serve(fmt.Sprintf("http/socks5 proxy on port %d", l.Port), proxy.NewTunnelModeServer(proxy.ProcessMix, pb, task, true))
-	case "p2pt":
-		task.Mode = "p2pt"
+		return mgr.serve(l.Type, "tcp", ip, l.Port, proxy.NewTunnelModeServer(proxy.ProcessMix, pb, task, true))
+	case config.LocalTransparent:
+		task.Mode = "p2pt" // the mode lib/proxy serves transparently
 		// serve owns the server and closes it on failure or shutdown.
 		//noinspection GoResourceLeak
-		return mgr.serve(fmt.Sprintf("tcp trans on port %d", l.Port), proxy.NewTunnelModeServer(proxy.HandleTrans, pb, task, true))
+		return mgr.serve(l.Type, "tcp", ip, l.Port, proxy.NewTunnelModeServer(proxy.HandleTrans, pb, task, true))
 	}
 
 	var errs []error
-	if l.TargetType == common.ConnAll || l.TargetType == common.ConnTCP {
+	if l.Type == config.LocalTCPUDP || l.Type == config.LocalTCP {
 		// serve owns the server and closes it on failure or shutdown.
 		//noinspection GoResourceLeak
-		errs = append(errs, mgr.serve(fmt.Sprintf("local tcp listener on port %d", l.Port), proxy.NewTunnelModeServer(proxy.ProcessTunnel, pb, task, true)))
+		errs = append(errs, mgr.serve(l.Type, "tcp", ip, l.Port, proxy.NewTunnelModeServer(proxy.ProcessTunnel, pb, task, true)))
 	}
-	if l.TargetType == common.ConnAll || l.TargetType == common.ConnUDP {
+	if l.Type == config.LocalTCPUDP || l.Type == config.LocalUDP {
 		// serve owns the server and closes it on failure or shutdown.
 		//noinspection GoResourceLeak
-		errs = append(errs, mgr.serve(fmt.Sprintf("local udp listener on port %d", l.Port), proxy.NewUdpModeServer(pb, task, true)))
+		errs = append(errs, mgr.serve(l.Type, "udp", ip, l.Port, proxy.NewUdpModeServer(pb, task, true)))
 	}
 	return errors.Join(errs...)
+}
+
+// localAccounts is the proxy accounts of a mixed, socks5 or http section as the proxy reads
+// them, nil for none.
+func localAccounts(l *config.LocalServer) *model.MultiAccount {
+	if len(l.Auth) == 0 {
+		return nil
+	}
+	return &model.MultiAccount{AccountMap: l.Auth}
 }
 
 // localServer is a listener of a local section.
@@ -273,13 +198,25 @@ type localServer interface {
 	Close() error
 }
 
+// bindRetry is the pause between attempts to open a local port that failed
+// to open, such as one a stopping process still holds.
+var bindRetry = time.Second
+
 // serve binds srv now, so that a port conflict is reported here, and serves
-// it until the manager closes.
-func (mgr *P2PManager) serve(name string, srv localServer) error {
-	if err := srv.Bind(); err != nil {
-		logs.Error("%s failed to start: %v", name, err)
-		_ = srv.Close()
-		return err
+// it until the manager closes. Without reconnecting a bind failure is the
+// error; with it, the port is retried on its own until it opens, and the
+// connection stays up meanwhile.
+func (mgr *SecretManager) serve(mode, network, ip string, port int, srv localServer) error {
+	route := mode + ":" + strconv.Itoa(port)
+	listen := net.JoinHostPort(ip, strconv.Itoa(port))
+	err := srv.Bind()
+	if err != nil {
+		slogx.Emit(context.Background(), log, &logevent.ListenFailed, "route", route, "listen", listen, "network", network,
+			"reason", logevent.NetReason(err), "err", err)
+		if !mgr.cfg.AutoReconnection || !AutoReconnect {
+			_ = srv.Close()
+			return err
+		}
 	}
 	mgr.mu.Lock()
 	if mgr.ctx.Err() != nil {
@@ -287,188 +224,67 @@ func (mgr *P2PManager) serve(name string, srv localServer) error {
 		_ = srv.Close()
 		return errors.New("parent context canceled")
 	}
+	// Registered before it is bound, Close stops the retries: Bind fails with
+	// ErrServerClosed once srv is closed.
 	mgr.proxyServers = append(mgr.proxyServers, srv)
 	mgr.wg.Add(1)
 	mgr.mu.Unlock()
-	logs.Info("%s started", name)
-	go func() {
+	// The label names the local server in stack dumps and tracebacks.
+	go pprof.Do(context.Background(), pprof.Labels("local", route+"/"+network), func(context.Context) {
 		defer mgr.wg.Done()
-		if err := srv.Start(); err != nil {
-			logs.Error("%s stopped: %v", name, err)
+		if err != nil {
+			if !mgr.rebind(srv) {
+				return
+			}
 		}
-	}()
+		slogx.Emit(context.Background(), log, &logevent.Listening, "route", route, "listen", listen, "network", network)
+		if err := srv.Start(); err != nil {
+			log.Error("local server stopped", "route", route, "network", network, "err", err)
+		}
+	})
 	return nil
 }
 
-var errNoTunnel = errors.New("no visitor tunnel")
-
-// tunnelStream opens a stream on the current visitor tunnel; a tunnel that
-// cannot open one is dropped and closed.
-func (mgr *P2PManager) tunnelStream() (net.Conn, serverInfo, error) {
-	mgr.mu.Lock()
-	tunnel, server := mgr.secretConn, mgr.server
-	mgr.mu.Unlock()
-	var c net.Conn
-	var err error
-	switch tun := tunnel.(type) {
-	case nil:
-		return nil, server, errNoTunnel
-	case *mux.Mux:
-		c, err = tun.NewConn()
-	case *quic.Conn:
-		var stream *quic.Stream
-		if stream, err = tun.OpenStreamSync(mgr.ctx); err == nil {
-			c = conn.NewQuicStreamConn(stream, tun)
+// rebind retries Bind every bindRetry until it succeeds, reporting true, or
+// the manager closes.
+func (mgr *SecretManager) rebind(srv localServer) bool {
+	t := time.NewTicker(bindRetry)
+	defer t.Stop()
+	for {
+		select {
+		case <-mgr.ctx.Done():
+			return false
+		case <-t.C:
 		}
-	default:
-		err = errors.New("the tunnel type error")
-	}
-	if err == nil {
-		return c, server, nil
-	}
-	mgr.mu.Lock()
-	if mgr.secretConn == tunnel {
-		mgr.secretConn = nil
-	}
-	mgr.mu.Unlock()
-	closeTunnel(tunnel)
-	return nil, server, err
-}
-
-// openTunnelConn opens a stream to the bridge on the visitor tunnel,
-// connecting the tunnel first when there is none. Only one caller connects
-// at a time; the others wait and use the tunnel it installs.
-func (mgr *P2PManager) openTunnelConn() (net.Conn, serverInfo, error) {
-	if c, server, err := mgr.tunnelStream(); err == nil {
-		return c, server, nil
-	}
-	mgr.dialMu.Lock()
-	defer mgr.dialMu.Unlock()
-	if c, server, err := mgr.tunnelStream(); err == nil {
-		return c, server, nil
-	}
-	if err := mgr.ctx.Err(); err != nil {
-		return nil, serverInfo{}, err
-	}
-	// Every failure closes pc; otherwise it is returned or owned by the tunnel stored in mgr.
-	//noinspection GoResourceLeak
-	pc, uuid, server, err := dialServer(mgr.cfg.Tp, mgr.cfg.VKey, mgr.cfg.Server, mgr.cfg.ProxyUrl, mgr.cfg.LocalIP)
-	if err != nil {
-		logs.Error("secret NewConn failed: %v", err)
-		if !AutoReconnect {
-			mgr.pCancel()
+		switch err := srv.Bind(); {
+		case err == nil:
+			return true
+		case errors.Is(err, proxy.ErrServerClosed):
+			return false
 		}
-		return nil, serverInfo{}, err
-	}
-	mgr.mu.Lock()
-	if mgr.uuid == "" {
-		mgr.uuid = uuid
-	} else {
-		uuid = mgr.uuid
-	}
-	mgr.mu.Unlock()
-	if Ver <= 5 {
-		return pc, server, nil
-	}
-	if err = SendType(pc, common.WorkVisitor, uuid); err != nil {
-		logs.Error("secret SendType failed: %v", err)
-		_ = pc.Close()
-		return nil, serverInfo{}, err
-	}
-	var c net.Conn
-	var tunnel any
-	if mgr.cfg.Tp == common.ConnQUIC {
-		qc, ok := pc.Conn.(*conn.QuicAutoCloseConn)
-		if !ok {
-			_ = pc.Close()
-			return nil, serverInfo{}, errors.New("failed to get quic session")
-		}
-		sess := qc.GetSession()
-		stream, err := sess.OpenStreamSync(mgr.ctx)
-		if err != nil {
-			logs.Error("secret OpenStreamSync failed: %v", err)
-			_ = pc.Close()
-			return nil, serverInfo{}, err
-		}
-		c, tunnel = conn.NewQuicStreamConn(stream, sess), sess
-	} else {
-		muxConn := mux.NewMux(pc.Conn, mgr.cfg.Tp, mgr.cfg.DisconnectTime, true)
-		if c, err = muxConn.NewConn(); err != nil {
-			logs.Error("secret muxConn failed: %v", err)
-			_ = muxConn.Close()
-			_ = pc.Close()
-			return nil, serverInfo{}, err
-		}
-		tunnel = muxConn
-	}
-	mgr.mu.Lock()
-	if err := mgr.ctx.Err(); err != nil {
-		// Close ran meanwhile and will not see this tunnel.
-		mgr.mu.Unlock()
-		_ = c.Close()
-		closeTunnel(tunnel)
-		return nil, serverInfo{}, err
-	}
-	mgr.secretConn, mgr.server = tunnel, server
-	mgr.mu.Unlock()
-	return c, server, nil
-}
-
-// getSecretConn opens a relay (secret) connection.
-func (mgr *P2PManager) getSecretConn() (net.Conn, error) {
-	c, _, err := mgr.openTunnelConn()
-	if err != nil {
-		return nil, err
-	}
-	// The wrapper only writes to c, which is closed on failure and returned otherwise.
-	//noinspection GoResourceLeak
-	if err := SendType(conn.NewConn(c), common.WorkSecret, mgr.getUUID()); err != nil {
-		logs.Error("secret SendType failed: %v", err)
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
-}
-
-func closeTunnel(tunnel any) {
-	switch tun := tunnel.(type) {
-	case *mux.Mux:
-		_ = tun.Close()
-	case *quic.Conn:
-		_ = tun.CloseWithError(0, "p2p close")
-	}
-}
-
-func sleepWithContext(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
 	}
 }
 
 // Close stops the listeners, the direct paths and the relay tunnel, and
 // waits for the direct paths' goroutines.
-func (mgr *P2PManager) Close() {
+func (mgr *SecretManager) Close() {
 	mgr.cancel()
 	mgr.mu.Lock()
 	psList := mgr.proxyServers
-	secretConn := mgr.secretConn
 	mgr.proxyServers = nil
-	mgr.secretConn = nil
+	visitors := mgr.visitors
+	mgr.visitors = nil
+	release := mgr.coreRelease
+	mgr.coreRelease = nil
 	mgr.mu.Unlock()
+	for _, v := range visitors {
+		_ = v.Close()
+	}
+	if release != nil {
+		defer release()
+	}
 	for _, srv := range psList {
 		_ = srv.Close()
 	}
-	closeTunnel(secretConn)
 	mgr.wg.Wait()
-	if mgr.mapper != nil {
-		_ = mgr.mapper.Close()
-	}
 }

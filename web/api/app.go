@@ -4,10 +4,15 @@ import (
 	"context"
 	"strings"
 
+	"github.com/djylb/nps/lib/crypt"
+	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/servercfg"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/djylb/nps/web/ui"
+	"github.com/djylb/slogx"
 )
+
+var log = slogx.Module("web")
 
 type RequestMetadata struct {
 	NodeID    string `json:"node_id,omitempty"`
@@ -15,42 +20,25 @@ type RequestMetadata struct {
 	Source    string `json:"source,omitempty"`
 }
 
-type Event struct {
-	Name     string                 `json:"name"`
-	Resource string                 `json:"resource,omitempty"`
-	Action   string                 `json:"action,omitempty"`
-	Actor    *Actor                 `json:"actor,omitempty"`
-	Metadata RequestMetadata        `json:"metadata"`
-	Fields   map[string]interface{} `json:"fields,omitempty"`
-}
-
-type Hooks interface {
-	OnManagementEvent(context.Context, Event) error
-}
-
-type NoopHooks struct{}
-
-func (NoopHooks) OnManagementEvent(context.Context, Event) error {
-	return nil
-}
-
 type App struct {
-	NodeID         string
-	Hooks          Hooks
+	// Identity holds the key the login pages encrypt credentials to.
+	Identity       *crypt.Identity
 	Services       webservice.Services
 	ConfigProvider func() *servercfg.Snapshot
+	NodeID         string
 }
 
 type Options struct {
 	NodeID            string
-	Hooks             Hooks
 	Services          *webservice.Services
 	ConfigureServices func(*webservice.Services)
 	ConfigProvider    func() *servercfg.Snapshot
-}
-
-func New(cfg *servercfg.Snapshot) *App {
-	return NewWithOptions(cfg, Options{})
+	// Identity holds the key the login pages encrypt credentials to.
+	Identity *crypt.Identity
+	// Store is the store the services act on.
+	Store *file.DbUtils
+	// Runtime is the running server the services act on; nil means none.
+	Runtime webservice.Runtime
 }
 
 func NewWithOptions(cfg *servercfg.Snapshot, options Options) *App {
@@ -69,16 +57,12 @@ func NewWithOptions(cfg *servercfg.Snapshot, options Options) *App {
 	if nodeID == "" {
 		nodeID = "nps"
 	}
-	services := webservice.New()
+	services := webservice.New(options.Store, options.Runtime)
 	if options.Services != nil {
 		services = *options.Services
 	}
 	if options.ConfigureServices != nil {
 		options.ConfigureServices(&services)
-	}
-	hooks := options.Hooks
-	if hooks == nil {
-		hooks = NoopHooks{}
 	}
 	configProvider := options.ConfigProvider
 	if configProvider == nil {
@@ -86,23 +70,10 @@ func NewWithOptions(cfg *servercfg.Snapshot, options Options) *App {
 	}
 	return &App{
 		NodeID:         nodeID,
-		Hooks:          hooks,
 		Services:       services,
 		ConfigProvider: configProvider,
+		Identity:       options.Identity,
 	}
-}
-
-func (a *App) Emit(c Context, event Event) {
-	if a == nil || a.Hooks == nil {
-		return
-	}
-	if event.Actor == nil {
-		event.Actor = c.Actor()
-	}
-	if event.Metadata == (RequestMetadata{}) {
-		event.Metadata = c.Metadata()
-	}
-	_ = a.Hooks.OnManagementEvent(c.BaseContext(), event)
 }
 
 func (a *App) currentConfig() *servercfg.Snapshot {
@@ -147,4 +118,31 @@ func (a *App) managementShellMetadata(cfg *servercfg.Snapshot) ui.ManagementShel
 		BaseURL:        cfg.Web.BaseURL,
 		HeadCustomCode: cfg.Web.HeadCustomCode,
 	}
+}
+
+type Handler func(Context)
+
+type Context interface {
+	BaseContext() context.Context
+	String(string) string
+	Int(string, ...int) int
+	Bool(string, ...bool) bool
+	Method() string
+	Host() string
+	RemoteAddr() string
+	RequestHeader(string) string
+	SessionValue(string) any
+	// SetSessionValue and DeleteSessionValue change the session and save it
+	// in the response; an error says that it could not be saved.
+	SetSessionValue(string, any) error
+	DeleteSessionValue(string) error
+	RespondJSON(int, any)
+	RespondString(int, string)
+	RespondData(int, string, []byte)
+	Redirect(int, string)
+	SetResponseHeader(string, string)
+	IsWritten() bool
+	Actor() *Actor
+	SetActor(*Actor)
+	Metadata() RequestMetadata
 }

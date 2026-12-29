@@ -326,9 +326,6 @@ install_npc() {
   else
     cp -f "$SRC/conf/npc.conf" /etc/nps/conf/npc.conf.default 2>/dev/null || true
   fi
-  if [ ! -f /etc/nps/conf/multi_account.conf ]; then
-    cp "$SRC/conf/multi_account.conf" /etc/nps/conf/multi_account.conf 2>/dev/null || true
-  fi
   echo "npc done"
 }
 

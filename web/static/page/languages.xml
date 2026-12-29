@@ -10,6 +10,430 @@
 		<en-US>English</en-US>
 	</languages>
 
+	<lang id="page-launch">
+		<zh-CN>启动命令</zh-CN>
+		<en-US>Start Command</en-US>
+	</lang>
+	<lang id="word-startcommand">
+		<zh-CN>启动命令</zh-CN>
+		<en-US>Start command</en-US>
+	</lang>
+	<lang id="lg-as-client">
+		<zh-CN>同时作为普通客户端</zh-CN>
+		<en-US>Also an ordinary client</en-US>
+	</lang>
+	<lang id="lg-hint-as-client">
+		<zh-CN>这台 npc 同时作为普通客户端在线，可以提供隧道，空闲时不断开（链接参数 role=client,visitor）</zh-CN>
+		<en-US>This npc is also online as an ordinary client that can provide tunnels, and does not disconnect when idle (link parameter role=client,visitor)</en-US>
+	</lang>
+	<lang id="lg-carrier-addr">
+		<zh-CN>（需填写地址）</zh-CN>
+		<en-US> (enter an address)</en-US>
+	</lang>
+	<lang id="lg-errs">
+		<zh-CN>表单有错误，改正标红的项后命令才能使用。</zh-CN>
+		<en-US>The form has errors; fix the fields marked in red before using the command.</en-US>
+	</lang>
+	<lang id="lg-note-jsonc">
+		<zh-CN>保存为 npc.jsonc，用 npc -launch=@npc.jsonc 启动。放到网址上读取时只能包含连接，访问要在本机用 -L 给出（勾选“指定连接名称”，-L 以 via 引用它），或在本机加 -launch_url_access=true。</zh-CN>
+		<en-US>Save as npc.jsonc and start with npc -launch=@npc.jsonc. Read from a URL, it may hold connections only: give the access locally with -L (name the connection and refer to it with via), or add -launch_url_access=true locally.</en-US>
+	</lang>
+	<lang id="lg-note-base64">
+		<zh-CN>内容与配置文件相同，便于在不方便处理引号的环境中粘贴。</zh-CN>
+		<en-US>The same content as the configuration file, for places where quotes are awkward to paste.</en-US>
+	</lang>
+	<lang id="lg-note-visitor">
+		<zh-CN>当前使用访客密钥：这台 npc 只能访问隧道，不作为客户端在线。</zh-CN>
+		<en-US>The visitor key is in use: this npc can only reach tunnels and is not online as a client.</en-US>
+	</lang>
+	<lang id="lg-hint-norelay">
+		<zh-CN>此隧道禁止中转，只能直连。</zh-CN>
+		<en-US>This tunnel does not allow relaying; it connects directly only.</en-US>
+	</lang>
+	<lang id="lg-err-norelay">
+		<zh-CN>此隧道禁止中转，不能选“中转”。</zh-CN>
+		<en-US>This tunnel does not allow relaying; relay cannot be chosen.</en-US>
+	</lang>
+	<lang id="lg-named">
+		<zh-CN>指定连接名称</zh-CN>
+		<en-US>Name the connection</en-US>
+	</lang>
+	<lang id="lg-edit">
+		<zh-CN>编辑</zh-CN>
+		<en-US>Edit</en-US>
+	</lang>
+	<lang id="lg-run">
+		<zh-CN>运行方式</zh-CN>
+		<en-US>How to run</en-US>
+	</lang>
+	<lang id="lg-run-temp">
+		<zh-CN>临时启动</zh-CN>
+		<en-US>Run now</en-US>
+	</lang>
+	<lang id="lg-run-service">
+		<zh-CN>安装为服务</zh-CN>
+		<en-US>Install as a service</en-US>
+	</lang>
+	<lang id="lg-run-docker">
+		<zh-CN>Docker</zh-CN>
+		<en-US>Docker</en-US>
+	</lang>
+	<lang id="lg-os">
+		<zh-CN>系统</zh-CN>
+		<en-US>System</en-US>
+	</lang>
+	<lang id="lg-bin">
+		<zh-CN>程序路径</zh-CN>
+		<en-US>Program path</en-US>
+	</lang>
+	<lang id="lg-bin-dot">
+		<zh-CN>当前目录</zh-CN>
+		<en-US>Current directory</en-US>
+	</lang>
+	<lang id="lg-bin-plain">
+		<zh-CN>在 PATH 中</zh-CN>
+		<en-US>On PATH</en-US>
+	</lang>
+	<lang id="lg-bin-custom">
+		<zh-CN>自定义路径</zh-CN>
+		<en-US>Custom path</en-US>
+	</lang>
+	<lang id="lg-paths">
+		<zh-CN>连接路径</zh-CN>
+		<en-US>Connection paths</en-US>
+	</lang>
+	<lang id="lg-access">
+		<zh-CN>点对点访问</zh-CN>
+		<en-US>Point-to-point access</en-US>
+	</lang>
+	<lang id="lg-add-path">
+		<zh-CN>添加路径</zh-CN>
+		<en-US>Add path</en-US>
+	</lang>
+	<lang id="lg-add-access">
+		<zh-CN>添加访问</zh-CN>
+		<en-US>Add access</en-US>
+	</lang>
+	<lang id="lg-carrier">
+		<zh-CN>载体</zh-CN>
+		<en-US>Carrier</en-US>
+	</lang>
+	<lang id="lg-addr">
+		<zh-CN>地址</zh-CN>
+		<en-US>Address</en-US>
+	</lang>
+	<lang id="lg-port">
+		<zh-CN>端口</zh-CN>
+		<en-US>Port</en-US>
+	</lang>
+	<lang id="lg-path">
+		<zh-CN>路径</zh-CN>
+		<en-US>Path</en-US>
+	</lang>
+	<lang id="lg-advanced">
+		<zh-CN>高级</zh-CN>
+		<en-US>Advanced</en-US>
+	</lang>
+	<lang id="lg-standby">
+		<zh-CN>仅作备用</zh-CN>
+		<en-US>Standby only</en-US>
+	</lang>
+	<lang id="lg-mode-multi">
+		<zh-CN>多路径同时使用</zh-CN>
+		<en-US>Use all paths together</en-US>
+	</lang>
+	<lang id="lg-mode-single">
+		<zh-CN>按顺序尝试（备用）</zh-CN>
+		<en-US>Try in order (backup)</en-US>
+	</lang>
+	<lang id="lg-usage">
+		<zh-CN>路径使用</zh-CN>
+		<en-US>Path use</en-US>
+	</lang>
+	<lang id="lg-scheduler">
+		<zh-CN>上行调度</zh-CN>
+		<en-US>Upload scheduling</en-US>
+	</lang>
+	<lang id="lg-default">
+		<zh-CN>默认</zh-CN>
+		<en-US>Default</en-US>
+	</lang>
+	<lang id="lg-local-type">
+		<zh-CN>本地类型</zh-CN>
+		<en-US>Local type</en-US>
+	</lang>
+	<lang id="lg-listen">
+		<zh-CN>监听地址</zh-CN>
+		<en-US>Listen address</en-US>
+	</lang>
+	<lang id="lg-target">
+		<zh-CN>目标</zh-CN>
+		<en-US>Target</en-US>
+	</lang>
+	<lang id="lg-conn-mode">
+		<zh-CN>连接模式</zh-CN>
+		<en-US>Connection mode</en-US>
+	</lang>
+	<lang id="lg-key">
+		<zh-CN>访问密钥</zh-CN>
+		<en-US>Access key</en-US>
+	</lang>
+	<lang id="lg-accounts">
+		<zh-CN>代理账号</zh-CN>
+		<en-US>Proxy accounts</en-US>
+	</lang>
+	<lang id="lg-add-account">
+		<zh-CN>添加账号</zh-CN>
+		<en-US>Add account</en-US>
+	</lang>
+	<lang id="lg-user">
+		<zh-CN>用户名</zh-CN>
+		<en-US>User</en-US>
+	</lang>
+	<lang id="lg-pass">
+		<zh-CN>密码</zh-CN>
+		<en-US>Password</en-US>
+	</lang>
+	<lang id="lg-local-proxy">
+		<zh-CN>由服务端连接目标（需隧道开启且服务端允许）</zh-CN>
+		<en-US>Server connects to target (needs the tunnel and the server to allow it)</en-US>
+	</lang>
+	<lang id="lg-back">
+		<zh-CN>返回上一页</zh-CN>
+		<en-US>Back</en-US>
+	</lang>
+	<lang id="lg-up">
+		<zh-CN>上移</zh-CN>
+		<en-US>Move up</en-US>
+	</lang>
+	<lang id="lg-down">
+		<zh-CN>下移</zh-CN>
+		<en-US>Move down</en-US>
+	</lang>
+	<lang id="lg-delete">
+		<zh-CN>删除</zh-CN>
+		<en-US>Delete</en-US>
+	</lang>
+	<lang id="lg-output">
+		<zh-CN>命令</zh-CN>
+		<en-US>Command</en-US>
+	</lang>
+	<lang id="lg-oneline">
+		<zh-CN>单行命令</zh-CN>
+		<en-US>One line</en-US>
+	</lang>
+	<lang id="lg-multiline">
+		<zh-CN>多行命令</zh-CN>
+		<en-US>Multi-line</en-US>
+	</lang>
+	<lang id="lg-jsonc">
+		<zh-CN>配置文件 JSONC</zh-CN>
+		<en-US>Configuration file JSONC</en-US>
+	</lang>
+	<lang id="lg-base64">
+		<zh-CN>Base64</zh-CN>
+		<en-US>Base64</en-US>
+	</lang>
+	<lang id="lg-launch-link">
+		<zh-CN>启动链接</zh-CN>
+		<en-US>Launch link</en-US>
+	</lang>
+	<lang id="lg-access-link">
+		<zh-CN>本地访问（-L）</zh-CN>
+		<en-US>Local access (-L)</en-US>
+	</lang>
+	<lang id="lg-copy">
+		<zh-CN>复制</zh-CN>
+		<en-US>Copy</en-US>
+	</lang>
+	<lang id="lg-cancel">
+		<zh-CN>取消</zh-CN>
+		<en-US>Cancel</en-US>
+	</lang>
+	<lang id="lg-restore-hint">
+		<zh-CN>只重置上面的表单，点“保存”后才生效。</zh-CN>
+		<en-US>Resets the form above only; it takes effect after you save.</en-US>
+	</lang>
+	<lang id="lg-f-http">
+		<zh-CN>HTTP 版本（http）</zh-CN>
+		<en-US>HTTP versions (http)</en-US>
+	</lang>
+	<lang id="lg-f-kinds">
+		<zh-CN>承载方式（kinds）</zh-CN>
+		<en-US>Carrier kinds (kinds)</en-US>
+	</lang>
+	<lang id="lg-f-tier">
+		<zh-CN>优先级（tier）</zh-CN>
+		<en-US>Tier (tier)</en-US>
+	</lang>
+	<lang id="lg-f-weight">
+		<zh-CN>权重（weight）</zh-CN>
+		<en-US>Weight (weight)</en-US>
+	</lang>
+	<lang id="lg-f-count">
+		<zh-CN>管道数（count）</zh-CN>
+		<en-US>Pipes (count)</en-US>
+	</lang>
+	<lang id="lg-f-dirs">
+		<zh-CN>方向（dirs）</zh-CN>
+		<en-US>Directions (dirs)</en-US>
+	</lang>
+	<lang id="lg-hint-order">
+		<zh-CN>按勾选的先后顺序尝试；都不勾选用默认。当前顺序：</zh-CN>
+		<en-US>Tried in the order ticked; tick none for the default. Order now:</en-US>
+	</lang>
+	<lang id="lg-hint-kinds">
+		<zh-CN>按勾选的先后顺序尝试；都不勾选用默认（全部）。exchange 需要准入密钥。当前顺序：</zh-CN>
+		<en-US>Tried in the order ticked; tick none for the default (all). exchange needs the admit key. Order now:</en-US>
+	</lang>
+	<lang id="lg-hint-tier">
+		<zh-CN>数字越小越先尝试。</zh-CN>
+		<en-US>A lower number is tried first.</en-US>
+	</lang>
+	<lang id="lg-hint-weight">
+		<zh-CN>多路径同时使用时，这条路径分得的份额。</zh-CN>
+		<en-US>Share of this path when all paths are used together.</en-US>
+	</lang>
+	<lang id="lg-hint-count">
+		<zh-CN>多路径同时使用时，这条路径的管道数，至少 1。</zh-CN>
+		<en-US>Pipes on this path when all paths are used together, at least 1.</en-US>
+	</lang>
+	<lang id="lg-hint-dirs">
+		<zh-CN>这条路径优先承载的方向；其他方向只在没有别的路径可用时才走它。</zh-CN>
+		<en-US>The direction this path prefers; other directions use it only when no other path can.</en-US>
+	</lang>
+	<lang id="lg-hint-standby">
+		<zh-CN>备用路径只在其它路径都不可用时使用。</zh-CN>
+		<en-US>A standby path is used only when the others are unavailable.</en-US>
+	</lang>
+	<lang id="lg-hint-local-proxy">
+		<zh-CN>是：由服务端直接连接目标，不经过提供端；否：由提供端连接。</zh-CN>
+		<en-US>Yes: the server connects to the target itself, not through the provider; no: the provider connects to it.</en-US>
+	</lang>
+	<lang id="lg-dirs-bidi">
+		<zh-CN>不区分（默认）</zh-CN>
+		<en-US>Both alike (default)</en-US>
+	</lang>
+	<lang id="lg-dirs-up">
+		<zh-CN>优先上行</zh-CN>
+		<en-US>Prefer up</en-US>
+	</lang>
+	<lang id="lg-dirs-down">
+		<zh-CN>优先下行</zh-CN>
+		<en-US>Prefer down</en-US>
+	</lang>
+	<lang id="lg-cm-auto">
+		<zh-CN>auto 自动（先中继，打洞成功后转直连）</zh-CN>
+		<en-US>auto (relay first, direct once hole punching succeeds)</en-US>
+	</lang>
+	<lang id="lg-cm-relay">
+		<zh-CN>relay 仅经服务端中继</zh-CN>
+		<en-US>relay (through the server only)</en-US>
+	</lang>
+	<lang id="lg-cm-direct">
+		<zh-CN>direct 仅 P2P 直连</zh-CN>
+		<en-US>direct (P2P only)</en-US>
+	</lang>
+	<lang id="lg-sch-affinity">
+		<zh-CN>affinity 固定路径（默认）</zh-CN>
+		<en-US>affinity (stay on one path, default)</en-US>
+	</lang>
+	<lang id="lg-sch-session_affinity">
+		<zh-CN>session_affinity 每个会话固定一条路径</zh-CN>
+		<en-US>session_affinity (one path per session)</en-US>
+	</lang>
+	<lang id="lg-sch-spread_eta">
+		<zh-CN>spread_eta 按预计到达时间分流</zh-CN>
+		<en-US>spread_eta (spread by estimated arrival)</en-US>
+	</lang>
+	<lang id="lg-sch-spread_round_robin">
+		<zh-CN>spread_round_robin 轮流使用各路径</zh-CN>
+		<en-US>spread_round_robin (take paths in turn)</en-US>
+	</lang>
+	<lang id="lg-sch-spread_rate_weighted">
+		<zh-CN>spread_rate_weighted 按速率加权分流</zh-CN>
+		<en-US>spread_rate_weighted (spread by rate)</en-US>
+	</lang>
+	<lang id="lg-save">
+		<zh-CN>保存</zh-CN>
+		<en-US>Save</en-US>
+	</lang>
+	<lang id="lg-restore">
+		<zh-CN>恢复默认</zh-CN>
+		<en-US>Restore defaults</en-US>
+	</lang>
+	<lang id="lg-note-secret">
+		<zh-CN>命令里含明文密钥，不要公开。</zh-CN>
+		<en-US>These commands contain keys in clear text; do not share them.</en-US>
+	</lang>
+	<lang id="lg-note-service">
+		<zh-CN>安装后用 npc start 启动，密钥写入仅属主可读的文件。</zh-CN>
+		<en-US>After installing, start it with npc start; the keys go into a file only the owner can read.</en-US>
+	</lang>
+	<lang id="lg-note-transparent">
+		<zh-CN>透明代理需要自行配置防火墙，npc 不修改防火墙。示例：</zh-CN>
+		<en-US>A transparent proxy needs your own firewall rules; npc does not change the firewall. Example:</en-US>
+	</lang>
+	<lang id="lg-warn-noauth">
+		<zh-CN>本地代理没有认证，局域网内都可使用。</zh-CN>
+		<en-US>This local proxy has no authentication; anyone on the network can use it.</en-US>
+	</lang>
+	<lang id="lg-warn-lan">
+		<zh-CN>透明代理没有认证，监听非本机地址时局域网内都可使用。</zh-CN>
+		<en-US>A transparent proxy has no authentication; on a non-local address anyone on the network can use it.</en-US>
+	</lang>
+	<lang id="lg-err-addr">
+		<zh-CN>服务端没有此载体的默认地址，请填写地址和端口。</zh-CN>
+		<en-US>The server has no default address for this carrier: enter the address and port.</en-US>
+	</lang>
+	<lang id="lg-err-host">
+		<zh-CN>地址只填域名或 IP，端口和路径请填在各自的输入框里。</zh-CN>
+		<en-US>Enter only a domain or IP as the address; the port and path have their own fields.</en-US>
+	</lang>
+	<lang id="lg-err-port">
+		<zh-CN>端口必须是 1-65535。</zh-CN>
+		<en-US>The port must be 1-65535.</en-US>
+	</lang>
+	<lang id="lg-err-number">
+		<zh-CN>必须是整数。</zh-CN>
+		<en-US>Must be an integer.</en-US>
+	</lang>
+	<lang id="lg-err-count">
+		<zh-CN>必须是不小于 1 的整数。</zh-CN>
+		<en-US>Must be an integer of at least 1.</en-US>
+	</lang>
+	<lang id="lg-err-http">
+		<zh-CN>HTTP 版本：ws/wss 为 http/1.1、h2，http 为 http/1.1，https 为 http/1.1、h2、h3。</zh-CN>
+		<en-US>HTTP versions: http/1.1 and h2 for ws/wss, http/1.1 for http, http/1.1, h2 and h3 for https.</en-US>
+	</lang>
+	<lang id="lg-err-kinds">
+		<zh-CN>ws/wss 只有 websocket；http/https 可选 websocket、streaming、split、exchange。</zh-CN>
+		<en-US>ws/wss carry websocket only; http/https take websocket, streaming, split and exchange.</en-US>
+	</lang>
+	<lang id="lg-err-dirs">
+		<zh-CN>dirs 取 bidi、up、down 或逗号组合。</zh-CN>
+		<en-US>dirs is bidi, up, down or a comma list of them.</en-US>
+	</lang>
+	<lang id="lg-err-target">
+		<zh-CN>隧道没有默认目标，必须填写目标。</zh-CN>
+		<en-US>The tunnel has no default target: enter the target.</en-US>
+	</lang>
+	<lang id="lg-err-key">
+		<zh-CN>必须填写访问密钥。</zh-CN>
+		<en-US>Enter the access key.</en-US>
+	</lang>
+	<lang id="lg-err-user">
+		<zh-CN>用户名不能为空，也不能含冒号。</zh-CN>
+		<en-US>The user name must not be empty or contain a colon.</en-US>
+	</lang>
+	<lang id="lg-err-dup-port">
+		<zh-CN>本地端口重复。</zh-CN>
+		<en-US>Local port used twice.</en-US>
+	</lang>
+	<lang id="lg-hint-target-client">
+		<zh-CN>留空时使用隧道的默认目标。</zh-CN>
+		<en-US>Leave empty for the tunnel's default target.</en-US>
+	</lang>
 	<lang id="title-admin">
 		<zh-CN>远程管理</zh-CN>
 		<en-US>远程管理 Admin</en-US>
@@ -48,16 +472,12 @@
 		<en-US>Proxy</en-US>
 	</lang>
 	<lang id="scheme-secret">
-		<zh-CN>私密代理</zh-CN>
-		<en-US>Secret</en-US>
+		<zh-CN>点对点访问</zh-CN>
+		<en-US>Point-to-point access</en-US>
 	</lang>
-	<lang id="scheme-p2p">
-		<zh-CN>P2P 连接</zh-CN>
-		<en-US>P2P</en-US>
-	</lang>
-	<lang id="scheme-file">
-		<zh-CN>文件访问</zh-CN>
-		<en-US>File Server</en-US>
+	<lang id="scheme-service">
+		<zh-CN>虚拟后端</zh-CN>
+		<en-US>Virtual Backends</en-US>
 	</lang>
 
 	<lang id="page-clientlist">
@@ -109,16 +529,12 @@
 		<en-US>Mix Proxy List</en-US>
 	</lang>
 	<lang id="page-listsecret">
-		<zh-CN>私密代理列表</zh-CN>
-		<en-US>Secret List</en-US>
+		<zh-CN>点对点访问列表</zh-CN>
+		<en-US>Point-to-point Access List</en-US>
 	</lang>
-	<lang id="page-listp2p">
-		<zh-CN>P2P 连接列表</zh-CN>
-		<en-US>P2P List</en-US>
-	</lang>
-	<lang id="page-listfileserver">
-		<zh-CN>文件代理列表</zh-CN>
-		<en-US>File Server List</en-US>
+	<lang id="page-listvirtualbackend">
+		<zh-CN>虚拟后端列表</zh-CN>
+		<en-US>Virtual Backend List</en-US>
 	</lang>
 	<lang id="page-add">
 		<zh-CN>新增</zh-CN>
@@ -136,17 +552,25 @@
 		<zh-CN>本地地址</zh-CN>
 		<en-US>Local Address</en-US>
 	</lang>
+	<lang id="word-platform">
+		<zh-CN>平台</zh-CN>
+		<en-US>Platform</en-US>
+	</lang>
+	<lang id="word-installid">
+		<zh-CN>安装 ID</zh-CN>
+		<en-US>Install ID</en-US>
+	</lang>
 	<lang id="word-add">
 		<zh-CN>新增</zh-CN>
 		<en-US>Add</en-US>
 	</lang>
+	<lang id="word-ok">
+		<zh-CN>确定</zh-CN>
+		<en-US>OK</en-US>
+	</lang>
 	<lang id="word-cancel">
 		<zh-CN>取消</zh-CN>
 		<en-US>Cancel</en-US>
-	</lang>
-	<lang id="word-clearflow">
-		<zh-CN>流量清零</zh-CN>
-		<en-US>Clear Traffic</en-US>
 	</lang>
 	<lang id="word-admin">
 		<zh-CN>管理员</zh-CN>
@@ -180,10 +604,6 @@
 		<zh-CN>客户端 ID</zh-CN>
 		<en-US>Client ID</en-US>
 	</lang>
-	<lang id="word-belongclient">
-		<zh-CN>选择一个客户端</zh-CN>
-		<en-US>Select a client</en-US>
-	</lang>
 	<lang id="word-clientstatus">
 		<zh-CN>客户端状态</zh-CN>
 		<en-US>Client Status</en-US>
@@ -196,18 +616,6 @@
 		<zh-CN>关闭</zh-CN>
 		<en-US>Close</en-US>
 	</lang>
-	<lang id="word-commandaccessp2ps">
-		<zh-CN>访问端命令 (HTTP|Socks5)</zh-CN>
-		<en-US>Access Command (HTTP|Socks5)</en-US>
-	</lang>
-	<lang id="word-commandaccessp2pt">
-		<zh-CN>访问端命令 (透明代理)</zh-CN>
-		<en-US>Access Command (Transparent proxy)</en-US>
-	</lang>
-	<lang id="word-commandaccessp2p">
-		<zh-CN>访问端命令 (TCP|UDP)</zh-CN>
-		<en-US>Access Command (TCP|UDP)</en-US>
-	</lang>
 	<lang id="word-commandaccess">
 		<zh-CN>访问端命令</zh-CN>
 		<en-US>Access Command</en-US>
@@ -219,30 +627,6 @@
 	<lang id="word-commandclient">
 		<zh-CN>客户端命令</zh-CN>
 		<en-US>Command</en-US>
-	</lang>
-	<lang id="word-commandclient-tcp">
-		<zh-CN>TCP 启动命令</zh-CN>
-		<en-US>TCP Command</en-US>
-	</lang>
-	<lang id="word-commandclient-kcp">
-		<zh-CN>KCP 启动命令</zh-CN>
-		<en-US>KCP Command</en-US>
-	</lang>
-	<lang id="word-commandclient-tls">
-		<zh-CN>TLS 启动命令</zh-CN>
-		<en-US>TLS Command</en-US>
-	</lang>
-	<lang id="word-commandclient-quic">
-		<zh-CN>QUIC 启动命令</zh-CN>
-		<en-US>QUIC Command</en-US>
-	</lang>
-	<lang id="word-commandclient-ws">
-		<zh-CN>WS 启动命令</zh-CN>
-		<en-US>WS Command</en-US>
-	</lang>
-	<lang id="word-commandclient-wss">
-		<zh-CN>WSS 启动命令</zh-CN>
-		<en-US>WSS Command</en-US>
 	</lang>
 	<lang id="word-tcpport">
 		<zh-CN>TCP 端口</zh-CN>
@@ -280,6 +664,42 @@
 		<zh-CN>在线时间</zh-CN>
 		<en-US>Uptime</en-US>
 	</lang>
+	<lang id="word-schedulerdown">
+		<zh-CN>下行调度（核心协议）</zh-CN>
+		<en-US>Downstream scheduler (new protocol)</en-US>
+	</lang>
+	<lang id="word-schedulerup">
+		<zh-CN>上行调度（核心协议）</zh-CN>
+		<en-US>Upstream scheduler (new protocol)</en-US>
+	</lang>
+	<lang id="word-sched-affinity-default">
+		<zh-CN>每条连接固定走一条（默认）</zh-CN>
+		<en-US>One path per connection (default)</en-US>
+	</lang>
+	<lang id="word-sched-affinity">
+		<zh-CN>每条连接固定走一条</zh-CN>
+		<en-US>One path per connection</en-US>
+	</lang>
+	<lang id="word-sched-session-affinity">
+		<zh-CN>整个会话走一条</zh-CN>
+		<en-US>One path for the whole session</en-US>
+	</lang>
+	<lang id="word-sched-spread-eta">
+		<zh-CN>按包打散：最快到达</zh-CN>
+		<en-US>Spread by packet: earliest arrival</en-US>
+	</lang>
+	<lang id="word-sched-spread-round-robin">
+		<zh-CN>按包打散：轮询</zh-CN>
+		<en-US>Spread by packet: round robin</en-US>
+	</lang>
+	<lang id="word-sched-spread-rate-weighted">
+		<zh-CN>按速率打散</zh-CN>
+		<en-US>Spread by measured rate</en-US>
+	</lang>
+	<lang id="word-schedulerclient">
+		<zh-CN>跟随客户端配置</zh-CN>
+		<en-US>Follow client setting</en-US>
+	</lang>
 	<lang id="word-compress">
 		<zh-CN>压缩</zh-CN>
 		<en-US>Compress</en-US>
@@ -316,6 +736,126 @@
 		<zh-CN>加密</zh-CN>
 		<en-US>Crypt</en-US>
 	</lang>
+	<lang id="word-recordmode">
+		<zh-CN>内层加密</zh-CN>
+		<en-US>Inner Encryption</en-US>
+	</lang>
+	<lang id="word-record-sealed">
+		<zh-CN>会话自加密（Sealed）</zh-CN>
+		<en-US>Session-encrypted (Sealed)</en-US>
+	</lang>
+	<lang id="word-record-bound">
+		<zh-CN>绑定外层 TLS（Bound）</zh-CN>
+		<en-US>Bound to outer TLS (Bound)</en-US>
+	</lang>
+	<lang id="word-record-trusted">
+		<zh-CN>信任承载链路（Trusted）</zh-CN>
+		<en-US>Carrier-trusted (Trusted)</en-US>
+	</lang>
+	<lang id="word-carrier">
+		<zh-CN>承载</zh-CN>
+		<en-US>Carrier</en-US>
+	</lang>
+	<lang id="word-rtt">
+		<zh-CN>延迟</zh-CN>
+		<en-US>RTT</en-US>
+	</lang>
+	<lang id="word-pipeuptime">
+		<zh-CN>已连接</zh-CN>
+		<en-US>Up</en-US>
+	</lang>
+	<lang id="word-pipesent">
+		<zh-CN>发送</zh-CN>
+		<en-US>Sent</en-US>
+	</lang>
+	<lang id="word-pipereceived">
+		<zh-CN>接收</zh-CN>
+		<en-US>Received</en-US>
+	</lang>
+	<lang id="word-piperate">
+		<zh-CN>速率</zh-CN>
+		<en-US>Rate</en-US>
+	</lang>
+	<lang id="word-pipehealth">
+		<zh-CN>健康</zh-CN>
+		<en-US>Health</en-US>
+	</lang>
+	<lang id="word-pipeloss">
+		<zh-CN>丢包</zh-CN>
+		<en-US>Loss</en-US>
+	</lang>
+	<lang id="word-pipeqdelay">
+		<zh-CN>排队延迟</zh-CN>
+		<en-US>QDelay</en-US>
+	</lang>
+	<lang id="word-pipepeerrx">
+		<zh-CN>对端接收</zh-CN>
+		<en-US>PeerRx</en-US>
+	</lang>
+	<lang id="word-pipeheld">
+		<zh-CN>占住</zh-CN>
+		<en-US>Held</en-US>
+	</lang>
+	<lang id="word-pipeidle">
+		<zh-CN>空闲</zh-CN>
+		<en-US>Idle</en-US>
+	</lang>
+	<lang id="word-datagramdrops">
+		<zh-CN>UDP 发送丢弃</zh-CN>
+		<en-US>UDP Send Drops</en-US>
+	</lang>
+	<lang id="word-injectrejects">
+		<zh-CN>覆盖请求拒绝数</zh-CN>
+		<en-US>Cover Requests Refused</en-US>
+	</lang>
+	<lang id="word-health-joining">
+		<zh-CN>加入中</zh-CN>
+		<en-US>joining</en-US>
+	</lang>
+	<lang id="word-health-unknown">
+		<zh-CN>未知</zh-CN>
+		<en-US>unknown</en-US>
+	</lang>
+	<lang id="word-health-usable">
+		<zh-CN>可用</zh-CN>
+		<en-US>usable</en-US>
+	</lang>
+	<lang id="word-health-unavailable">
+		<zh-CN>不可用</zh-CN>
+		<en-US>unavailable</en-US>
+	</lang>
+	<lang id="word-health-draining">
+		<zh-CN>排空中</zh-CN>
+		<en-US>draining</en-US>
+	</lang>
+	<lang id="word-health-ended">
+		<zh-CN>已结束</zh-CN>
+		<en-US>ended</en-US>
+	</lang>
+	<lang id="word-health-absent">
+		<zh-CN>无</zh-CN>
+		<en-US>absent</en-US>
+	</lang>
+	<lang id="word-held-local">
+		<zh-CN>本端</zh-CN>
+		<en-US>local</en-US>
+	</lang>
+	<lang id="word-held-peer">
+		<zh-CN>对端</zh-CN>
+		<en-US>peer</en-US>
+	</lang>
+	<lang id="word-held-local|peer">
+		<zh-CN>双方</zh-CN>
+		<en-US>both</en-US>
+	</lang>
+	<lang id="word-standby">
+		<zh-CN>备用</zh-CN>
+		<en-US>Standby</en-US>
+	</lang>
+	<lang id="word-pipes">
+		<zh-CN>使用中的通道</zh-CN>
+		<en-US>Pipes in Use</en-US>
+	</lang>
 	<lang id="word-curconnections">
 		<zh-CN>当前连接数</zh-CN>
 		<en-US>Current Connections</en-US>
@@ -323,10 +863,6 @@
 	<lang id="word-dashboard">
 		<zh-CN>仪表盘</zh-CN>
 		<en-US>Dashboard</en-US>
-	</lang>
-	<lang id="word-globalparam">
-		<zh-CN>全局参数</zh-CN>
-		<en-US>Global Params</en-US>
 	</lang>
 	<lang id="word-banlist">
 		<zh-CN>封禁管理</zh-CN>
@@ -364,9 +900,23 @@
 		<zh-CN>解封</zh-CN>
 		<en-US>Unban</en-US>
 	</lang>
+	<lang id="word-banclean">
+		<zh-CN>清理过期记录</zh-CN>
+		<en-US>Clear expired</en-US>
+	</lang>
+
+	<lang id="word-clearflowall">
+		<zh-CN>清空全部流量</zh-CN>
+		<en-US>Clear all traffic</en-US>
+	</lang>
+
 	<lang id="word-unbanall">
 		<zh-CN>清除所有记录</zh-CN>
 		<en-US>Clear All</en-US>
+	</lang>
+	<lang id="info-newversion">
+		<zh-CN>服务端已更新到新版本，请刷新页面。</zh-CN>
+		<en-US>The server has been updated to a new version. Refresh the page.</en-US>
 	</lang>
 	<lang id="word-refresh">
 		<zh-CN>刷新</zh-CN>
@@ -375,10 +925,6 @@
 	<lang id="word-ping">
 		<zh-CN>Ping 检测</zh-CN>
 		<en-US>Ping Test</en-US>
-	</lang>
-	<lang id="word-username">
-		<zh-CN>用户名</zh-CN>
-		<en-US>Username</en-US>
 	</lang>
 	<lang id="word-exportflow">
 		<zh-CN>出口流量</zh-CN>
@@ -426,35 +972,75 @@
 		<zh-CN>HTTP / HTTPS 端口</zh-CN>
 		<en-US>HTTP / HTTPS Port</en-US>
 	</lang>
+	<lang id="word-saveasnew">
+		<zh-CN>另存为新条目</zh-CN>
+		<en-US>Save as new</en-US>
+	</lang>
+	<lang id="info-required">
+		<zh-CN>此项必填</zh-CN>
+		<en-US>Required</en-US>
+	</lang>
+	<lang id="word-httpsmode">
+		<zh-CN>HTTPS 处理方式</zh-CN>
+		<en-US>HTTPS handling</en-US>
+	</lang>
+	<lang id="word-httpsmode-proxy">
+		<zh-CN>解密后按 HTTP 转发</zh-CN>
+		<en-US>Decrypt and proxy HTTP</en-US>
+	</lang>
+	<lang id="info-httpsmode-proxy">
+		<zh-CN>nps 用证书解密，按路径路由、改写请求后转发，后端收到普通 HTTP。</zh-CN>
+		<en-US>nps decrypts with a certificate, routes and rewrites as HTTP; the backend gets plain HTTP.</en-US>
+	</lang>
+	<lang id="info-httpsmode-offload">
+		<zh-CN>nps 用证书完成 TLS 握手，把解密后的数据原样转给后端，不按 HTTP 处理。</zh-CN>
+		<en-US>nps completes the TLS handshake with a certificate and relays the decrypted stream as is, without HTTP handling.</en-US>
+	</lang>
+	<lang id="info-httpsmode-passthrough">
+		<zh-CN>按域名（SNI）分流，不解密，加密数据原样转给后端，证书由后端提供。</zh-CN>
+		<en-US>Routed by domain (SNI) without decrypting; the backend gets the TLS stream and serves its own certificate.</en-US>
+	</lang>
+	<lang id="word-certsource">
+		<zh-CN>证书来源</zh-CN>
+		<en-US>Certificate</en-US>
+	</lang>
+	<lang id="word-certsource-default">
+		<zh-CN>自动匹配已有证书</zh-CN>
+		<en-US>Match an existing certificate</en-US>
+	</lang>
+	<lang id="info-certsource-default">
+		<zh-CN>使用同一客户端其他域名中覆盖此域名的证书，没有时用全局默认证书。</zh-CN>
+		<en-US>Uses a certificate of the same client's other hosts that covers this domain, else the global default.</en-US>
+	</lang>
+	<lang id="info-certsource-auto">
+		<zh-CN>首次访问时自动申请并续期证书，需要域名解析到本服务器且 80 或 443 端口可从公网访问。</zh-CN>
+		<en-US>Obtained and renewed automatically on first visit; the domain must resolve here and port 80 or 443 must be reachable.</en-US>
+	</lang>
+	<lang id="word-certsource-upload">
+		<zh-CN>使用上传的证书</zh-CN>
+		<en-US>Uploaded certificate</en-US>
+	</lang>
+	<lang id="info-certsource-upload">
+		<zh-CN>在下面粘贴 PEM 证书和私钥，或把文件拖到框里。</zh-CN>
+		<en-US>Paste the PEM certificate and key below, or drop the files on the boxes.</en-US>
+	</lang>
 	<lang id="word-httpscert">
 		<zh-CN>HTTPS 证书（pem格式）</zh-CN>
 		<en-US>HTTPS Cert</en-US>
 	</lang>
 	<lang id="word-https">HTTPS
 	</lang>
-	<lang id="word-httpsjustproxy">
-		<zh-CN>TLS 直通（由后端解密）</zh-CN>
-		<en-US>TLS passthrough (backend decrypts)</en-US>
-	</lang>
 	<lang id="word-httpsjustproxytitle">
 		<zh-CN>TLS直通</zh-CN>
 		<en-US>TLS passthrough</en-US>
-	</lang>
-	<lang id="word-tlsoffload">
-		<zh-CN>TLS 终止（解密转发）</zh-CN>
-		<en-US>TLS termination (decrypted relay)</en-US>
 	</lang>
 	<lang id="word-tlsoffloadtitle">
 		<zh-CN>TLS终止</zh-CN>
 		<en-US>TLS termination</en-US>
 	</lang>
 	<lang id="word-autohttps">
-		<zh-CN>自动HTTPS (301)</zh-CN>
-		<en-US>Auto HTTPS (301)</en-US>
-	</lang>
-	<lang id="word-autohttpstitle">
-		<zh-CN>自动HTTPS</zh-CN>
-		<en-US>Auto HTTPS</en-US>
+		<zh-CN>自动HTTPS (308)</zh-CN>
+		<en-US>Auto HTTPS (308)</en-US>
 	</lang>
 	<lang id="word-autossl">
 		<zh-CN>自动证书</zh-CN>
@@ -462,10 +1048,6 @@
 	</lang>
 	<lang id="word-autocors">
 		<zh-CN>自动修复 CORS</zh-CN>
-		<en-US>Auto CORS</en-US>
-	</lang>
-	<lang id="word-autocorstitle">
-		<zh-CN>自动CORS</zh-CN>
 		<en-US>Auto CORS</en-US>
 	</lang>
 	<lang id="word-compatmode">
@@ -494,6 +1076,22 @@
 		<zh-CN>入口流量</zh-CN>
 		<en-US>Inlet Flow</en-US>
 	</lang>
+	<lang id="word-localproxycol">
+		<zh-CN>由服务端连接目标</zh-CN>
+		<en-US>Server connects to target</en-US>
+	</lang>
+	<lang id="word-relayflow">
+		<zh-CN>中继流量（上下行）</zh-CN>
+		<en-US>Relayed Flow (In/Out)</en-US>
+	</lang>
+	<lang id="word-accesskey">
+		<zh-CN>访问密钥</zh-CN>
+		<en-US>Access Key</en-US>
+	</lang>
+	<lang id="word-directflow">
+		<zh-CN>直连流量（入/出）</zh-CN>
+		<en-US>Direct Flow (In/Out)</en-US>
+	</lang>
 	<lang id="word-actualflow">
 		<zh-CN>实际消耗</zh-CN>
 		<en-US>Actual Usage</en-US>
@@ -506,17 +1104,73 @@
 		<zh-CN>负载</zh-CN>
 		<en-US>Load</en-US>
 	</lang>
-	<lang id="word-localpath">
-		<zh-CN>本地路径</zh-CN>
-		<en-US>Local Path</en-US>
-	</lang>
 	<lang id="word-path">
 		<zh-CN>路径</zh-CN>
 		<en-US>Path</en-US>
 	</lang>
 	<lang id="word-pathrewrite">
-		<zh-CN>路径重写</zh-CN>
-		<en-US>Path Rewrite</en-US>
+		<zh-CN>后端路径</zh-CN>
+		<en-US>Backend path</en-US>
+	</lang>
+
+	<lang id="word-backendpath">
+		<zh-CN>转发到后端的路径</zh-CN>
+		<en-US>Path sent to the backend</en-US>
+	</lang>
+
+	<lang id="word-rw-keep">
+		<zh-CN>保持原路径</zh-CN>
+		<en-US>Keep the path</en-US>
+	</lang>
+
+	<lang id="word-rw-strip">
+		<zh-CN>去掉匹配的前缀</zh-CN>
+		<en-US>Strip the matched prefix</en-US>
+	</lang>
+
+	<lang id="word-rw-swap">
+		<zh-CN>换成另一个前缀</zh-CN>
+		<en-US>Use another prefix</en-US>
+	</lang>
+
+	<lang id="word-rw-fixed">
+		<zh-CN>固定路径</zh-CN>
+		<en-US>Fixed path</en-US>
+	</lang>
+
+	<lang id="word-rw-custom">
+		<zh-CN>自定义模板</zh-CN>
+		<en-US>Custom template</en-US>
+	</lang>
+
+	<lang id="info-rw-swap">
+		<zh-CN>把 {from} 换成</zh-CN>
+		<en-US>Replace {from} with</en-US>
+	</lang>
+
+	<lang id="info-rw-add">
+		<zh-CN>在路径前加上</zh-CN>
+		<en-US>Put in front of the path</en-US>
+	</lang>
+
+	<lang id="info-rw-fixed">
+		<zh-CN>匹配的请求都发往</zh-CN>
+		<en-US>Send every matching request to</en-US>
+	</lang>
+
+	<lang id="info-rw-vars">
+		<zh-CN>点击插入变量</zh-CN>
+		<en-US>Click to insert a variable</en-US>
+	</lang>
+
+	<lang id="info-rw-help">
+		<zh-CN>写出整条路径：${path} 请求路径，${suffix} 前缀之后的部分，$1、${名称} 正则捕获组，$$ 表示 $。须以 /、${path} 或 ${suffix} 开头。查询串保留。</zh-CN>
+		<en-US>The whole path: ${path} the request path, ${suffix} the part after the prefix, $1 and ${name} regex groups, $$ for $. It starts with /, ${path} or ${suffix}. The query is kept.</en-US>
+	</lang>
+
+	<lang id="info-rw-nomatch">
+		<zh-CN>预览的示例路径都不匹配本条路由，可在下方添加。</zh-CN>
+		<en-US>No sample path below matches this route; add one.</en-US>
 	</lang>
 	<lang id="word-login">
 		<zh-CN>登录</zh-CN>
@@ -578,6 +1232,38 @@
 		<zh-CN>P2P 端口</zh-CN>
 		<en-US>P2P Port</en-US>
 	</lang>
+	<lang id="word-shapingsource">
+		<zh-CN>流量整形</zh-CN>
+		<en-US>Traffic shaping</en-US>
+	</lang>
+	<lang id="word-shapingurl">
+		<zh-CN>远程</zh-CN>
+		<en-US>Remote</en-US>
+	</lang>
+	<lang id="word-shapingfile">
+		<zh-CN>本地文件</zh-CN>
+		<en-US>Local file</en-US>
+	</lang>
+	<lang id="word-shapingloaded">
+		<zh-CN>已加载</zh-CN>
+		<en-US>Loaded</en-US>
+	</lang>
+	<lang id="word-shapingfailed">
+		<zh-CN>加载失败</zh-CN>
+		<en-US>Failed</en-US>
+	</lang>
+	<lang id="word-shapingwaiting">
+		<zh-CN>等待加载</zh-CN>
+		<en-US>Waiting</en-US>
+	</lang>
+	<lang id="word-shapingreload">
+		<zh-CN>立即重新加载</zh-CN>
+		<en-US>Reload now</en-US>
+	</lang>
+	<lang id="word-shapingnext">
+		<zh-CN>下次更新</zh-CN>
+		<en-US>Next update</en-US>
+	</lang>
 	<lang id="word-p2paddr">
 		<zh-CN>P2P 地址</zh-CN>
 		<en-US>P2P Address</en-US>
@@ -598,9 +1284,37 @@
 		<zh-CN>密码认证</zh-CN>
 		<en-US>Password Authentication</en-US>
 	</lang>
-	<lang id="word-accessaddress">
-		<zh-CN>访问地址</zh-CN>
-		<en-US>Access address</en-US>
+	<lang id="word-healthcheck">
+		<zh-CN>健康检查</zh-CN>
+		<en-US>Health check</en-US>
+	</lang>
+	<lang id="info-healthcheck">
+		<zh-CN>由客户端探测各目标，下线的目标不再分配连接；只在有多个目标时生效。</zh-CN>
+		<en-US>The client probes the targets and offline ones stop getting connections; it works only with more than one target.</en-US>
+	</lang>
+	<lang id="word-healthcheckenable">
+		<zh-CN>启用健康检查</zh-CN>
+		<en-US>Enable health check</en-US>
+	</lang>
+	<lang id="word-healthchecktype">
+		<zh-CN>检查方式</zh-CN>
+		<en-US>Check type</en-US>
+	</lang>
+	<lang id="word-healthcheckpath">
+		<zh-CN>检查路径</zh-CN>
+		<en-US>Check path</en-US>
+	</lang>
+	<lang id="word-healthcheckinterval">
+		<zh-CN>间隔（秒）</zh-CN>
+		<en-US>Interval (seconds)</en-US>
+	</lang>
+	<lang id="word-healthchecktimeout">
+		<zh-CN>超时（秒）</zh-CN>
+		<en-US>Timeout (seconds)</en-US>
+	</lang>
+	<lang id="word-healthcheckmaxfail">
+		<zh-CN>失败阈值（次）</zh-CN>
+		<en-US>Failure threshold</en-US>
 	</lang>
 	<lang id="word-proxyprotocol">
 		<zh-CN>代理协议 (Proxy Protocol)</zh-CN>
@@ -646,9 +1360,25 @@
 		<zh-CN>V2-二进制格式</zh-CN>
 		<en-US>Proxy Protocol v2</en-US>
 	</lang>
+	<lang id="word-proxyprotocoleach">
+		<zh-CN>UDP 加头方式</zh-CN>
+		<en-US>UDP PROXY Header</en-US>
+	</lang>
+	<lang id="word-firstpacket">
+		<zh-CN>仅首包</zh-CN>
+		<en-US>First Datagram Only</en-US>
+	</lang>
+	<lang id="word-everypacket">
+		<zh-CN>每个包</zh-CN>
+		<en-US>Every Datagram</en-US>
+	</lang>
 	<lang id="word-proxytolocal">
-		<zh-CN>代理到服务器本地</zh-CN>
-		<en-US>Proxy to server local</en-US>
+		<zh-CN>由服务端连接目标</zh-CN>
+		<en-US>Server connects to target</en-US>
+	</lang>
+	<lang id="word-allowrelay">
+		<zh-CN>允许中转</zh-CN>
+		<en-US>Allow relay</en-US>
 	</lang>
 	<lang id="word-publicvkey">
 		<zh-CN>公钥</zh-CN>
@@ -665,22 +1395,6 @@
 	<lang id="word-forwardout">
 		<zh-CN>流出</zh-CN>
 		<en-US>Out</en-US>
-	</lang>
-	<lang id="word-currentuploadrate">
-		<zh-CN>当前上行速度</zh-CN>
-		<en-US>Current Upload Speed</en-US>
-	</lang>
-	<lang id="word-currentdownloadrate">
-		<zh-CN>当前下行速度</zh-CN>
-		<en-US>Current Download Speed</en-US>
-	</lang>
-	<lang id="info-uploaddirection">
-		<zh-CN>访问者 → 后端</zh-CN>
-		<en-US>Visitor → Backend</en-US>
-	</lang>
-	<lang id="info-downloaddirection">
-		<zh-CN>后端 → 访问者</zh-CN>
-		<en-US>Backend → Visitor</en-US>
 	</lang>
 	<lang id="word-uploadspeed">
 		<zh-CN>上行网速</zh-CN>
@@ -699,24 +1413,36 @@
 		<en-US>Download Rate Limit</en-US>
 	</lang>
 	<lang id="info-directionalratelimit">
-		<zh-CN>单位 KB/s（1 KB = 1024 B），0 表示不限速。上行：访问者 → 后端；下行：后端 → 访问者。</zh-CN>
-		<en-US>Unit: KB/s (1 KB = 1024 B). 0 means unlimited. Upload: visitor → backend; download: backend → visitor.</en-US>
+		<zh-CN>单位 KB/s，0 表示不限速。上行：访问者 → 后端；下行：后端 → 访问者。</zh-CN>
+		<en-US>Unit: KB/s; 0 means unlimited. Upload: visitor → backend; download: backend → visitor.</en-US>
 	</lang>
 	<lang id="info-p2pratelimit">
-		<zh-CN>P2P 限速仅对中继流量生效，直连流量不经过服务端。</zh-CN>
-		<en-US>P2P rate limits apply only to relayed traffic. Direct connections do not pass through the server.</en-US>
+		<zh-CN>限速仅对经服务端中继的流量生效，直连流量不经过服务端。</zh-CN>
+		<en-US>Rate limits apply only to relayed traffic. Direct connections do not pass through the server.</en-US>
+	</lang>
+	<lang id="info-p2pflowlimit">
+		<zh-CN>点对点访问只限制中转流量，直连只统计。</zh-CN>
+		<en-US>Point-to-point access: only relayed traffic is limited; direct traffic is only counted.</en-US>
+	</lang>
+	<lang id="info-localproxysecret">
+		<zh-CN>允许访问端设置 local_proxy，由服务端直接连接目标。</zh-CN>
+		<en-US>Lets visitors set local_proxy to have the server connect to the target itself.</en-US>
 	</lang>
 	<lang id="word-unlimitedrate">
 		<zh-CN>0（不限速）</zh-CN>
 		<en-US>0 (Unlimited)</en-US>
+	</lang>
+	<lang id="word-timeunlimited">
+		<zh-CN>无限制</zh-CN>
+		<en-US>Unlimited</en-US>
 	</lang>
 	<lang id="word-globalratelimit">
 		<zh-CN>全局带宽限制 (KB/s)</zh-CN>
 		<en-US>Global Rate Limit (KB/s)</en-US>
 	</lang>
 	<lang id="info-globalratelimit">
-		<zh-CN>所有客户端的转发流量合计不超过此带宽，与各客户端自身的带宽限制同时生效，0 为不限制。客户端列表上方显示服务端的转发流量（流入为访问者发往客户端，流出为客户端返回访问者），“清除流量”会同时清零。</zh-CN>
-		<en-US>All forwarded traffic together stays within this rate, on top of each client's own limit; 0 means unlimited. The client list shows the total traffic forwarded by the server (in: from visitors to clients, out: back to visitors), which "Clear Flow" resets too.</en-US>
+		<zh-CN>所有客户端的转发流量合计不超过此带宽，与各客户端自身的限制同时生效；0 为不限制。</zh-CN>
+		<en-US>All forwarded traffic together stays within this rate, on top of each client's own limit; 0 means unlimited.</en-US>
 	</lang>
 	<lang id="word-ratelimit">
 		<zh-CN>带宽限制</zh-CN>
@@ -750,9 +1476,37 @@
 		<zh-CN>重定向地址</zh-CN>
 		<en-US>Redirect URL</en-US>
 	</lang>
-	<lang id="word-runstatus">
-		<zh-CN>运行状态</zh-CN>
-		<en-US>Run Status</en-US>
+	<lang id="word-enabledstatus">
+		<zh-CN>启用状态</zh-CN>
+		<en-US>Enable Status</en-US>
+	</lang>
+	<lang id="word-enabled">
+		<zh-CN>已启用</zh-CN>
+		<en-US>Enabled</en-US>
+	</lang>
+	<lang id="word-paused">
+		<zh-CN>已暂停</zh-CN>
+		<en-US>Paused</en-US>
+	</lang>
+	<lang id="word-listenstatus">
+		<zh-CN>监听状态</zh-CN>
+		<en-US>Listen Status</en-US>
+	</lang>
+	<lang id="word-listening">
+		<zh-CN>监听中</zh-CN>
+		<en-US>Listening</en-US>
+	</lang>
+	<lang id="word-notlistening">
+		<zh-CN>未监听</zh-CN>
+		<en-US>Not listening</en-US>
+	</lang>
+	<lang id="word-resetpage">
+		<zh-CN>恢复默认页面设置</zh-CN>
+		<en-US>Restore default page settings</en-US>
+	</lang>
+	<lang id="info-resetpageconfirm">
+		<zh-CN>清除此浏览器保存的页面设置（列选择、排序、分页大小、侧栏布局），恢复默认？主题、语言和登录状态不受影响。</zh-CN>
+		<en-US>Clear the page settings saved in this browser (columns, sorting, page size, sidebar layout) and restore the defaults? Theme, language and sign-in are kept.</en-US>
 	</lang>
 	<lang id="word-save">
 		<zh-CN>保存</zh-CN>
@@ -774,21 +1528,9 @@
 		<zh-CN>执行</zh-CN>
 		<en-US>Execute</en-US>
 	</lang>
-	<lang id="word-chooseaction">
-		<zh-CN>多选操作</zh-CN>
-		<en-US>Choose Action</en-US>
-	</lang>
 	<lang id="word-clearflow">
 		<zh-CN>清空流量</zh-CN>
 		<en-US>Clear Flow</en-US>
-	</lang>
-	<lang id="word-clearflowlimit">
-		<zh-CN>重置流量限制</zh-CN>
-		<en-US>Clear Flow Limit</en-US>
-	</lang>
-	<lang id="word-cleartimelimit">
-		<zh-CN>重置时间限制</zh-CN>
-		<en-US>Clear Time Limit</en-US>
 	</lang>
 	<lang id="word-scheme">
 		<zh-CN>模式</zh-CN>
@@ -798,14 +1540,6 @@
 		<zh-CN>服务端 IP</zh-CN>
 		<en-US>Server IP</en-US>
 	</lang>
-	<lang id="word-serveripv4">
-		<zh-CN>服务端 IPv4</zh-CN>
-		<en-US>Server IPv4</en-US>
-	</lang>
-	<lang id="word-serveripv6">
-		<zh-CN>服务端 IPv6</zh-CN>
-		<en-US>Server IPv6</en-US>
-	</lang>
 	<lang id="word-serverport">
 		<zh-CN>服务端端口(留空自动生成)</zh-CN>
 		<en-US>Server Port</en-US>
@@ -813,6 +1547,14 @@
 	<lang id="word-serverversion">
 		<zh-CN>服务端版本</zh-CN>
 		<en-US>Server Version</en-US>
+	</lang>
+	<lang id="word-checkupdate">
+		<zh-CN>检查更新</zh-CN>
+		<en-US>Check For Updates</en-US>
+	</lang>
+	<lang id="word-updateavailable">
+		<zh-CN>有新版本</zh-CN>
+		<en-US>Update Available</en-US>
 	</lang>
 	<lang id="word-minsupportversion">
 		<zh-CN>最低支持版本</zh-CN>
@@ -849,14 +1591,6 @@
 	<lang id="word-enablesocks5proxy">
 		<zh-CN>启用 Socks5 代理</zh-CN>
 		<en-US>Enable Socks5 Proxy</en-US>
-	</lang>
-	<lang id="word-stripprefix">
-		<zh-CN>访问前缀</zh-CN>
-		<en-US>Strip Prefix</en-US>
-	</lang>
-	<lang id="word-swapmemory">
-		<zh-CN>交换空间</zh-CN>
-		<en-US>Swap Memory</en-US>
 	</lang>
 	<lang id="word-systeminformation">
 		<zh-CN>系统信息</zh-CN>
@@ -902,14 +1636,6 @@
 		<zh-CN>是</zh-CN>
 		<en-US>True</en-US>
 	</lang>
-	<lang id="word-ishttpstrue">
-		<zh-CN>HTTPS</zh-CN>
-		<en-US>HTTPS</en-US>
-	</lang>
-	<lang id="word-ishttpsfalse">
-		<zh-CN>HTTP</zh-CN>
-		<en-US>HTTP</en-US>
-	</lang>
 	<lang id="word-tunnel">
 		<zh-CN>隧道</zh-CN>
 		<en-US>Tunnel</en-US>
@@ -930,10 +1656,6 @@
 		<zh-CN>URL 路由</zh-CN>
 		<en-US>URL Router</en-US>
 	</lang>
-	<lang id="word-urlrewrite">
-		<zh-CN>URL 重写</zh-CN>
-		<en-US>URL Rewrite</en-US>
-	</lang>
 	<lang id="word-usecase">
 		<zh-CN>使用场景</zh-CN>
 		<en-US>Use Case</en-US>
@@ -953,10 +1675,6 @@
 	<lang id="word-version">
 		<zh-CN>版本</zh-CN>
 		<en-US>Version</en-US>
-	</lang>
-	<lang id="word-virtualmemory">
-		<zh-CN>虚拟内存</zh-CN>
-		<en-US>Virtual Memory</en-US>
 	</lang>
 	<lang id="word-webpassword">
 		<zh-CN>Web登陆密码</zh-CN>
@@ -987,27 +1705,71 @@
 
 	<lang id="info-autogenerated">
 		<zh-CN>唯一值，不填将自动生成</zh-CN>
-		<en-US>Unique, non-filling will be generated automatically</en-US>
+		<en-US>Unique; generated automatically if left empty</en-US>
 	</lang>
 	<lang id="info-timelimit">
-		<zh-CN>随便填，自动识别（支持时间戳、注意系统时区），留空关闭。例如：2025-01-01（指定东八时区：2025-01-01 00:00:00 +0800 CST）</zh-CN>
-		<en-US>Fill freely, automatically recognized. Leave empty to disable. For example: 2025-01-01 or 2025-01-01 00:00:00 +0800 CST</en-US>
+		<zh-CN>到期时间，可填日期时间或时间戳，按服务器时区解析；留空不限制。</zh-CN>
+		<en-US>Expiry time: a date and time or a timestamp, read in the server's time zone; leave empty for no limit.</en-US>
 	</lang>
-	<lang id="info-casefile">
-		<zh-CN>通提供一个公网可访问的本地文件服务，此模式仅客户端使用配置文件模式方可启动。</zh-CN>
-		<en-US>Provide a local file service accessible to the public network, which can only be started by the client using the profile mode.</en-US>
+	<lang id="word-servicedown">
+		<zh-CN>目标服务不可用</zh-CN>
+		<en-US>Target service unavailable</en-US>
+	</lang>
+	<lang id="word-advanced">
+		<zh-CN>高级设置</zh-CN>
+		<en-US>Advanced</en-US>
+	</lang>
+	<lang id="word-shapingstats">
+		<zh-CN>下行整形统计</zh-CN>
+		<en-US>Downlink Shaping Statistics</en-US>
+	</lang>
+	<lang id="word-shapingactive">
+		<zh-CN>生效</zh-CN>
+		<en-US>Active</en-US>
+	</lang>
+	<lang id="word-shapingwire">
+		<zh-CN>补充字节</zh-CN>
+		<en-US>Added Bytes</en-US>
+	</lang>
+	<lang id="word-shapingstall">
+		<zh-CN>等待时长</zh-CN>
+		<en-US>Wait Time</en-US>
+	</lang>
+	<lang id="word-shapinginjected">
+		<zh-CN>注入记录数</zh-CN>
+		<en-US>Injected Records</en-US>
+	</lang>
+	<lang id="word-shapingfaults">
+		<zh-CN>异常数</zh-CN>
+		<en-US>Faults</en-US>
+	</lang>
+	<lang id="word-shaping">
+		<zh-CN>流量整形</zh-CN>
+		<en-US>Traffic shaping</en-US>
+	</lang>
+	<lang id="word-generatedtunnel">
+		<zh-CN>自动生成</zh-CN>
+		<en-US>Auto-generated</en-US>
+	</lang>
+	<lang id="info-caseservice">
+		<zh-CN>客户端上报的虚拟后端。复制目标（service://…）填到其他隧道或域名的目标里，就可以对外访问。</zh-CN>
+		<en-US>Virtual backends reported by clients. Copy the target (service://…) into the target of another tunnel or host to expose it.</en-US>
+	</lang>
+	<lang id="word-servicekind">
+		<zh-CN>类型</zh-CN>
+		<en-US>Type</en-US>
+	</lang>
+	<lang id="word-network">
+		<zh-CN>网络</zh-CN>
+		<en-US>Network</en-US>
 	</lang>
 	<lang id="info-casehttpproxy">
 		<zh-CN>将公网服务器1.1.1.1的8004端口作为HTTP代理，访问内网网站。</zh-CN>
 		<en-US>Use port 8004 of public server 1.1.1.1 as HTTP proxy to visit intranet site.</en-US>
 	</lang>
-	<lang id="info-casep2p">
-		<zh-CN>流量不经过公网服务器，受nat类型影响较大，不能保证100%成功，支持大部分nat类型。</zh-CN>
-		<en-US>The traffic does not pass through the public network server, which is greatly affected by the NAT type, and cannot guarantee 100% success. Most NAT types are supported. A client is also required to provide a port for access to the access side.</en-US>
-	</lang>
 	<lang id="info-casesecret">
-		<zh-CN>无需新增端口,实现访问内网服务器10.1.50.2的22端口,可防止其他人连接。还需要一个客户端作为访问端提供一个端口进行访问。</zh-CN>
-		<en-US>There is no need to add a new port to access port 22 of intranet server 10.1.50.2, which can prevent other people from connecting. A client is also required to provide a port for access to the access side.</en-US>
+		<zh-CN>不开放新端口，访问内网服务器 10.1.50.2 的 22 端口，其他人无法连接。需要另一个客户端作为访问端，在本地提供端口。</zh-CN>
+		<en-US>Reach port 22 of intranet server 10.1.50.2 without opening a new port, so others cannot connect. Another client acts as the visitor and provides a local port.</en-US>
 	</lang>
 	<lang id="info-casesocks5">
 		<zh-CN>将公网服务器1.1.1.1的8003端口作为SOCKS5代理，访问内网任意设备或者资源。</zh-CN>
@@ -1034,28 +1796,24 @@
 		<en-US>Already have an account?</en-US>
 	</lang>
 	<lang id="info-header">
-		<zh-CN>冒号分割，多个头部请填写多行</zh-CN>
-		<en-US>Colon separated, multiple lines please fill in</en-US>
+		<zh-CN>每行一个，名称和值用冒号分隔</zh-CN>
+		<en-US>One per line, name and value separated by a colon</en-US>
 	</lang>
 	<lang id="info-destacl">
 		<zh-CN>名单对 HTTP、SOCKS5 TCP 以及 SOCKS5 UDP 的每个数据报生效，被拒绝的 UDP 数据报直接丢弃。</zh-CN>
 		<en-US>The lists apply to HTTP, SOCKS5 TCP and every SOCKS5 UDP datagram; denied datagrams are dropped.</en-US>
 	</lang>
+	<lang id="info-destaclsecret">
+		<zh-CN>限制访问端自己指定的目标：关闭为不限制，白名单只允许名单内，黑名单拒绝名单内。未指定时连接隧道目标。</zh-CN>
+		<en-US>Limits the destinations visitors name: off for no limit, a whitelist allows only those listed, a blacklist denies those listed. Without one the tunnel target is used.</en-US>
+	</lang>
 	<lang id="info-destaclrules">
 		<zh-CN>每行一条：IP、CIDR、full:example.com（精确匹配）、*.example.com（仅子域名）、*example.com 或 domain:example.com（含自身和子域名）、keyword:（不带前缀的域名也按关键字匹配）、regexp:、geosite:cn、geoip:cn，# 开头为注释。</zh-CN>
 		<en-US>One per line: IP, CIDR, full:example.com (exact match), *.example.com (subdomains only), *example.com or domain:example.com (the domain and its subdomains), keyword: (a host name without prefix is a keyword too), regexp:, geosite:cn, geoip:cn. Lines starting with # are comments.</en-US>
 	</lang>
-	<lang id="info-httpsjustproxy">
-		<zh-CN>按域名（SNI）分流；不在此解密 TLS，数据原样转给后端。提示：后端启用 HTTP/2 时，浏览器可能复用连接，导致偶发串站。</zh-CN>
-		<en-US>Route by domain (SNI). No TLS decryption here; traffic is forwarded unchanged to the backend. Note: with HTTP/2 backends, browsers may reuse a connection and cause misrouting.</en-US>
-	</lang>
-	<lang id="info-tlsoffload">
-		<zh-CN>按域名（SNI）分流；仅处理 TLS 握手，将解密后的数据转发给后端。</zh-CN>
-		<en-US>Route by domain (SNI); handle only the TLS handshake, then forward the decrypted data to the backend.</en-US>
-	</lang>
 	<lang id="info-identificationkey">
-		<zh-CN>P2P连接和私密代理模式需要</zh-CN>
-		<en-US>When P2P or Secret</en-US>
+		<zh-CN>P2P 和私密代理模式需要</zh-CN>
+		<en-US>Required for P2P and secret modes</en-US>
 	</lang>
 	<lang id="info-feature1">
 		<zh-CN>协议支持全面，兼容几乎所有常用协议，例如tcp、udp、http(s)、socks5、p2p、http代理...</zh-CN>
@@ -1093,8 +1851,12 @@
 		<zh-CN>服务端支持多用户和用户注册功能</zh-CN>
 		<en-US>Multi-user and user registration support on server.</en-US>
 	</lang>
+	<lang id="info-adminsetup">
+		<zh-CN>首次启动，请先按需修改配置文件</zh-CN>
+		<en-US>First start: please edit the configuration file as needed</en-US>
+	</lang>
 	<lang id="info-noaccount">
-		<zh-CN>还没有有帐号？</zh-CN>
+		<zh-CN>还没有帐号？</zh-CN>
 		<en-US>Do not have an account?</en-US>
 	</lang>
 	<lang id="info-flowreset">
@@ -1125,17 +1887,21 @@
 		<zh-CN>例如&#10;用户1=密码1&#10;用户2=密码2</zh-CN>
 		<en-US>Such as&#10;User1=Password1&#10;User2=Password2</en-US>
 	</lang>
-	<lang id="info-suchaslocalpath">
-		<zh-CN>例如 /tmp</zh-CN>
-		<en-US>Such as /tmp</en-US>
-	</lang>
 	<lang id="info-suchasport">
 		<zh-CN>例如 8024</zh-CN>
 		<en-US>Such as 8024</en-US>
 	</lang>
-	<lang id="info-suchasstripprefix">
-		<zh-CN>例如 static</zh-CN>
-		<en-US>Such as static</en-US>
+	<lang id="info-portrange">
+		<zh-CN>TCP、UDP 可填端口范围，如 8000-8100,9000，每个端口新建一条隧道，备注为“备注-端口”，全部成功才创建</zh-CN>
+		<en-US>TCP and UDP accept a port range such as 8000-8100,9000: one tunnel is created per port, remarked "remark-port"; all or none are created</en-US>
+	</lang>
+	<lang id="info-portrangetarget">
+		<zh-CN>填写了多个端口时，目标只能一行：host:端口 表示所有端口都转发到它，或 host:8000-8100,9000 与监听端口一一对应</zh-CN>
+		<en-US>With several ports the target must be one line: host:port sends every port to it, or host:8000-8100,9000 pairs with the listen ports one to one</en-US>
+	</lang>
+	<lang id="info-tunnelsadded">
+		<zh-CN>已创建 {n} 条隧道</zh-CN>
+		<en-US>{n} tunnels created</en-US>
 	</lang>
 	<lang id="info-tagline">
 		<zh-CN>一款轻量级、高性能、功能强大的内网穿透代理服务器</zh-CN>
@@ -1146,28 +1912,24 @@
 		<en-US>Line break if load balancing</en-US>
 	</lang>
 	<lang id="info-targettunnel">
-		<zh-CN>代理到本地可以只填写端口号，只有TCP模式支持负载均衡</zh-CN>
-		<en-US>Can only fill in ports if it is local machine proxy, only tcp supports load balancing</en-US>
+		<zh-CN>开启“由服务端连接目标”时可以只填写端口号，只有TCP模式支持负载均衡</zh-CN>
+		<en-US>With "Server connects to target" on, a port alone is enough; only TCP supports load balancing</en-US>
 	</lang>
 	<lang id="info-targetauth">
 		<zh-CN>密码认证留空不启用</zh-CN>
 		<en-US>Leave the password authentication blank to disable it</en-US>
 	</lang>
 	<lang id="info-pemtext">
-		<zh-CN>支持填写证书路径或证书文本内容（支持拖拽填写），证书文件格式为：xxxx.pem</zh-CN>
-		<en-US>Supports entering the certificate path or certificate text content (drag-and-drop supported). The certificate file format should be: xxxx.pem</en-US>
+		<zh-CN>证书文件路径或 PEM 内容，可拖入文件</zh-CN>
+		<en-US>Certificate file path or PEM content; you can drop a file here</en-US>
 	</lang>
 	<lang id="info-pemkey">
-		<zh-CN>支持填写私钥路径或私钥文本内容（支持拖拽填写），证书秘钥格式为：xxxx.key</zh-CN>
-		<en-US>Supports entering the private key path or private key text content (drag-and-drop supported). The private key file format should be: xxxx.key</en-US>
+		<zh-CN>私钥文件路径或 PEM 内容，可拖入文件</zh-CN>
+		<en-US>Private key file path or PEM content; you can drop a file here</en-US>
 	</lang>
 	<lang id="info-unrestricted">
 		<zh-CN>留空表示不受限制</zh-CN>
 		<en-US>Empty means to be unrestricted</en-US>
-	</lang>
-	<lang id="info-urlrewrite">
-		<zh-CN>路径重写（留空关闭）</zh-CN>
-		<en-US>Path rewrite prefix (leave blank to disable)</en-US>
 	</lang>
 	<lang id="info-redirecturl">
 		<zh-CN>307 临时重定向（留空关闭）</zh-CN>
@@ -1193,17 +1955,65 @@
 		<zh-CN>白名单优先</zh-CN>
 		<en-US>Whitelist First</en-US>
 	</lang>
+	<lang id="word-kick">
+		<zh-CN>踢下线</zh-CN>
+		<en-US>Kick</en-US>
+	</lang>
+	<lang id="word-usecert">
+		<zh-CN>使用该证书</zh-CN>
+		<en-US>Use This Certificate</en-US>
+	</lang>
+	<lang id="info-certsuggestion">
+		<zh-CN>可复用已有域名的证书：</zh-CN>
+		<en-US>A certificate you can reuse exists on:</en-US>
+	</lang>
+	<lang id="word-configtransfer">
+		<zh-CN>配置导出导入</zh-CN>
+		<en-US>Configuration Export and Import</en-US>
+	</lang>
+	<lang id="info-configtransfer">
+		<zh-CN>导出文件包含客户端、隧道、域名及其密钥和证书，请妥善保管。导入只新增条目，与现有配置冲突时整体不导入。</zh-CN>
+		<en-US>The export holds clients, tunnels and hosts with their keys and certificates; keep it safe. An import only adds new entries and is refused as a whole on any conflict.</en-US>
+	</lang>
+	<lang id="word-exportconfig">
+		<zh-CN>导出配置</zh-CN>
+		<en-US>Export</en-US>
+	</lang>
+	<lang id="word-importfile">
+		<zh-CN>导入文件</zh-CN>
+		<en-US>File to Import</en-US>
+	</lang>
+	<lang id="word-importconfig">
+		<zh-CN>导入配置</zh-CN>
+		<en-US>Import</en-US>
+	</lang>
+	<lang id="word-reloadconfig">
+		<zh-CN>重新加载配置</zh-CN>
+		<en-US>Reload Config</en-US>
+	</lang>
+	<lang id="info-reloadconfig">
+		<zh-CN>重新读取 nps.conf，与发送 SIGUSR1 相同。需要重启 nps 才能生效的设置会在下方列出。</zh-CN>
+		<en-US>Reads nps.conf again, as SIGUSR1 does. Settings that need nps to restart are listed below.</en-US>
+	</lang>
+	<lang id="word-reloadapplied">
+		<zh-CN>已生效</zh-CN>
+		<en-US>Applied</en-US>
+	</lang>
+	<lang id="word-reloadrestart">
+		<zh-CN>需要重启</zh-CN>
+		<en-US>Needs a Restart</en-US>
+	</lang>
+	<lang id="word-reloadfailed">
+		<zh-CN>失败</zh-CN>
+		<en-US>Failed</en-US>
+	</lang>
 	<lang id="word-geodata">
 		<zh-CN>Geo 数据</zh-CN>
 		<en-US>Geodata</en-US>
 	</lang>
-	<lang id="word-geoversion">
-		<zh-CN>数据版本</zh-CN>
-		<en-US>Data Version</en-US>
-	</lang>
-	<lang id="word-updategeo">
-		<zh-CN>更新 Geo 数据</zh-CN>
-		<en-US>Update Geodata</en-US>
+	<lang id="word-update">
+		<zh-CN>更新</zh-CN>
+		<en-US>Update</en-US>
 	</lang>
 	<lang id="word-unknown">
 		<zh-CN>未知</zh-CN>
@@ -1214,13 +2024,17 @@
 		<en-US>File Missing</en-US>
 	</lang>
 	<lang id="info-iplistpriority">
-		<zh-CN>同时配置了黑名单和白名单时生效。黑名单优先：在黑名单中的地址拒绝，其余地址只有在白名单中才放行；白名单优先：在白名单中的地址放行，其余地址只要不在黑名单中就放行。只配置一个名单时两种优先级相同。</zh-CN>
-		<en-US>Applies when both lists are set. Blacklist first: addresses on the blacklist are denied, others are allowed only if they are on the whitelist. Whitelist first: addresses on the whitelist are allowed, others are allowed unless they are on the blacklist. With one list only, both priorities are the same.</en-US>
+		<zh-CN>黑名单优先：在黑名单中的拒绝，其余只有在白名单中才放行；白名单优先：在白名单中的放行，其余不在黑名单中即放行。</zh-CN>
+		<en-US>Blacklist first: listed addresses are denied, others are allowed only if whitelisted. Whitelist first: whitelisted addresses are allowed, others unless blacklisted.</en-US>
 	</lang>
 	<lang id="info-iplistrules">
 		<zh-CN>每行一条规则。按来源 IP 的国家或地区限制访问时，填写 geoip:cn、geoip:us 等代码，具体代码由 geoip.dat 提供。也支持 IP、CIDR、IPv4 前缀通配（如 192.168.*）、geoip:!cn（取反）、geoip:private 和以 # 开头的注释。访问需通过全局、客户端及对应隧道或域名的名单。</zh-CN>
 		<en-US>Enter one rule per line. To filter by the source IP's country or region, enter rules such as geoip:cn or geoip:us using codes available in geoip.dat. IP addresses, CIDR ranges, IPv4 prefix wildcards (e.g. 192.168.*), geoip:!cn (negation), geoip:private and comments starting with # are also supported. Access must pass the global, client and relevant tunnel or host lists.</en-US>
 	</lang>
+    <lang id="word-updategeo">
+        <zh-CN>更新全部地理数据</zh-CN>
+        <en-US>Update all geodata</en-US>
+    </lang>
 	<lang id="word-geoip-picker">
 		<zh-CN>国家和地区（可搜索、多选）</zh-CN>
 		<en-US>Countries and regions (search and select multiple)</en-US>
@@ -1254,8 +2068,8 @@
 		<en-US>No countries or regions available. Check the GeoIP database.</en-US>
 	</lang>
 	<lang id="info-globaliplistrules">
-		<zh-CN>每行一条规则。按来源 IP 的国家或地区限制访问时，填写 geoip:cn、geoip:us 等代码，具体代码由 geoip.dat 提供。也支持 IP、CIDR、IPv4 前缀通配（如 192.168.*）、geoip:!cn（取反）、geoip:private、ext-ip:文件名:代码 和以 # 开头的注释。</zh-CN>
-		<en-US>Enter one rule per line. To filter by the source IP's country or region, enter rules such as geoip:cn or geoip:us using codes available in geoip.dat. IP addresses, CIDR ranges, IPv4 prefix wildcards (e.g. 192.168.*), geoip:!cn (negation), geoip:private, ext-ip:file:code and comments starting with # are also supported.</en-US>
+		<zh-CN>每行一条规则。按来源 IP 的国家或地区限制访问时，填写 geoip:cn、geoip:us 等代码，具体代码由 geoip.dat 提供。也支持 IP、CIDR、IPv4 前缀通配（如 192.168.*）、geoip:!cn（取反）、geoip:private、asn:13335、asn:!13335、ext-ip:文件名:代码 和以 # 开头的注释。</zh-CN>
+		<en-US>Enter one rule per line. To filter by the source IP's country or region, enter rules such as geoip:cn or geoip:us using codes available in geoip.dat. IP addresses, CIDR ranges, IPv4 prefix wildcards (e.g. 192.168.*), geoip:!cn (negation), geoip:private, asn:13335, asn:!13335, ext-ip:file:code and comments starting with # are also supported.</en-US>
 	</lang>
 	<lang id="info-globaliplist">
 		<zh-CN>全局名单相当于远程管理前面的防火墙，作用于所有进入远程管理的连接：客户端连接（bridge）、所有隧道和域名转发、Web 管理界面（P2P 探测端口除外）。被拒绝的地址连管理界面也无法打开，修改前请确认不会把自己挡在外面（误操作时可手动编辑 conf/global.json 恢复）。限制谁能访问哪个内网服务，请在客户端或隧道、域名转发中配置。</zh-CN>
@@ -1266,8 +2080,8 @@
 		<en-US>Such as&#10;1.2.3.4&#10;10.0.0.0/8&#10;192.168.*&#10;geoip:cn</en-US>
 	</lang>
 	<lang id="info-geodata">
-		<zh-CN>geoip.dat 用于名单中的 geoip: 规则，geosite.dat 用于目标访问控制中的 geosite: 规则。数据来自 Loyalsoldier/v2ray-rules-dat，更新后立即生效。也可以执行 nps update-geo 命令更新。</zh-CN>
-		<en-US>geoip.dat serves the geoip: rules of the lists, geosite.dat the geosite: rules of destination ACLs. The data comes from Loyalsoldier/v2ray-rules-dat and takes effect right after an update. The nps update-geo command updates it too.</en-US>
+		<zh-CN>geoip.dat 用于 geoip: 规则，geosite.dat 用于 geosite: 规则，asn.csv 用于 asn: 规则，更新后立即生效。文件缺失时相关规则不生效。</zh-CN>
+		<en-US>geoip.dat serves geoip: rules, geosite.dat geosite: rules and asn.csv asn: rules; an update takes effect at once. While a file is missing, its rules do nothing.</en-US>
 	</lang>
 	<lang id="word-registeredonly">
 		<zh-CN>仅允许已登记的 IP</zh-CN>
@@ -1282,8 +2096,8 @@
 		<en-US>Registration Key</en-US>
 	</lang>
 	<lang id="info-registerkey">
-		<zh-CN>访问者在登记页面输入登记口令即可为本客户端登记自己的 IP；留空时只能用 vkey 登记。登记口令与 vkey 分开，泄露后重置即可，不影响客户端连接。</zh-CN>
-		<en-US>Visitors enter the registration key on the registration page to register their IP for this client; when empty, only the vkey works. It is separate from the vkey: reset it when it leaks, the client connection is not affected.</en-US>
+		<zh-CN>访问者在登记页面输入此口令即可为本客户端登记自己的 IP；留空时只能用 vkey 登记。</zh-CN>
+		<en-US>Visitors enter this key on the registration page to register their IP for this client; when empty, only the vkey works.</en-US>
 	</lang>
 	<lang id="word-registerlink">
 		<zh-CN>登记链接</zh-CN>
@@ -1330,8 +2144,8 @@
 		<en-US>Register</en-US>
 	</lang>
 	<lang id="info-ipregister">
-		<zh-CN>输入客户端的登记口令或 vkey，为当前 IP 开通该客户端的访问；输入公钥（public_vkey）则对所有客户端生效。选择的有效期超过上限时按上限登记。</zh-CN>
-		<en-US>Enter the client's registration key or vkey to allow access to that client from your current IP; the public key (public_vkey) allows every client. A duration above the limit is cut to the limit.</en-US>
+		<zh-CN>输入客户端的登记口令或 vkey，为当前 IP 开通该客户端的访问；输入公钥（public_vkey）则对所有客户端生效。</zh-CN>
+		<en-US>Enter the client's registration key or vkey to allow access to that client from your current IP; the public key (public_vkey) allows every client.</en-US>
 	</lang>
 	<lang id="word-blackiplist">
 		<zh-CN>IP 黑名单</zh-CN>
@@ -1361,29 +2175,6 @@
 		<zh-CN>上次在线时间</zh-CN>
 		<en-US>Last Online Time</en-US>
 	</lang>
-	<lang id="word-alert-title">
-		<zh-CN>提示信息</zh-CN>
-		<en-US>Alert Message</en-US>
-	</lang>
-	<lang id="word-alert-confirm">
-		<zh-CN>确定</zh-CN>
-		<en-US>Confirm</en-US>
-	</lang>
-
-	<lang id="word-batchaction">
-		<zh-CN>批量操作</zh-CN>
-		<en-US>Batch action</en-US>
-	</lang>
-
-	<lang id="word-batchexecute">
-		<zh-CN>执行</zh-CN>
-		<en-US>Apply</en-US>
-	</lang>
-
-	<lang id="info-batchselected">
-		<zh-CN>已选 {count} 项（当前页）</zh-CN>
-		<en-US>Selected (current page): {count}</en-US>
-	</lang>
 
 	<lang id="info-batchconfirm">
 		<zh-CN>确定对选中的 {count} 项执行“{action}”？</zh-CN>
@@ -1410,13 +2201,18 @@
         <en-US>0 means unlimited. Applies together with the client limit: TCP connections, UDP sessions, and SOCKS5 UDP control connections. Applies to 远程管理 forwarding, not direct P2P traffic.</en-US>
     </lang>
 
+    <lang id="info-hostmaxconn">
+        <zh-CN>0 表示不限，与客户端总连接数限制同时生效；HTTP 按并发请求计数。</zh-CN>
+        <en-US>0 means unlimited. Applies together with the client limit; HTTP counts concurrent requests.</en-US>
+    </lang>
+
     <lang id="word-globalmaxconn">
         <zh-CN>全局最大转发连接数</zh-CN>
         <en-US>Global Forwarding Connection Limit</en-US>
     </lang>
     <lang id="info-globalmaxconn">
-        <zh-CN>0 表示不限。与客户端及隧道限制同时生效；TCP、HTTPS 透传按连接、UDP 按会话、HTTP 域名转发按并发请求计数。不包含 npc 控制连接、管理网页和 P2P 直连。降低限制不会主动断开已有转发。</zh-CN>
-        <en-US>0 means unlimited. Applies together with client and tunnel limits. Counts TCP/HTTPS passthrough connections, UDP sessions and concurrent HTTP proxy requests. Excludes npc control connections, the dashboard and direct P2P traffic. Lowering the limit does not disconnect active transfers.</en-US>
+        <zh-CN>0 表示不限，与客户端及隧道限制同时生效；不含 npc 控制连接、管理网页和 P2P 直连。</zh-CN>
+        <en-US>0 means unlimited. Applies together with client and tunnel limits; npc control connections, the dashboard and direct P2P traffic are not counted.</en-US>
     </lang>
 
 	<confirm>
@@ -1455,6 +2251,14 @@
 		<lang id="updateserver">
 			<zh-CN>确定要将服务端更新到最新版本并重启吗？重启期间所有连接会短暂中断。</zh-CN>
 			<en-US>Are you sure you want to update the server to the latest version and restart it? All connections drop briefly during the restart.</en-US>
+		</lang>
+		<lang id="kick">
+			<zh-CN>确定要断开该客户端的连接吗？配置不变，客户端开启自动重连时几秒后会重新连上；要阻止连接请使用停用。</zh-CN>
+			<en-US>Disconnect this client? Its configuration stays, and with auto reconnect it is back in seconds; to keep it out, disable it.</en-US>
+		</lang>
+		<lang id="importconfig">
+			<zh-CN>确定要导入该文件吗？其中的条目会作为新条目加入，与现有配置冲突时整体不导入。</zh-CN>
+			<en-US>Import this file? Its entries are added as new ones; any conflict with existing configuration refuses it as a whole.</en-US>
 		</lang>
 		<lang id="updategeo">
 			<zh-CN>确定要从网络下载最新的 Geo 数据吗？</zh-CN>
@@ -1495,6 +2299,14 @@
 			<zh-CN>修改失败</zh-CN>
 			<en-US>Modified Fail</en-US>
 		</lang>
+		<lang id="routeoverlapsanotherentryseetheeffectiveorder">
+			<zh-CN>路径与其他记录重叠，请查看生效次序</zh-CN>
+			<en-US>The route overlaps another entry, see the effective order</en-US>
+		</lang>
+		<lang id="openproxyanyonecanuseit">
+			<zh-CN>开放代理，任何人都能使用，请设置认证或来源白名单</zh-CN>
+			<en-US>Open proxy: anyone can use it, set auth or a source whitelist</en-US>
+		</lang>
 		<lang id="modifiedsuccess">
 			<zh-CN>修改成功</zh-CN>
 			<en-US>Modified Success</en-US>
@@ -1524,12 +2336,12 @@
 			<en-US>The number of tunnels exceeds the limit</en-US>
 		</lang>
 		<lang id="theportopenerror">
-			<zh-CN>隧道模式有误。</zh-CN>
-			<en-US>The mode is not correct.</en-US>
+			<zh-CN>端口无法打开，可能已被占用或不允许使用。</zh-CN>
+			<en-US>The port cannot be opened: it may be in use or not allowed.</en-US>
 		</lang>
 		<lang id="themodeisnotcorrect">
-			<zh-CN>无法打开端口，因为它可能已被占用或不再被允许。</zh-CN>
-			<en-US>The port cannot be opened because it may has been occupied or is no longer allowed.</en-US>
+			<zh-CN>隧道模式有误。</zh-CN>
+			<en-US>The mode is not correct.</en-US>
 		</lang>
 		<lang id="theportcannotbeopenedbecauseitmayhasbeenoccupiedorisnolongerallowed">
 			<zh-CN>无法打开端口，因为它可能已被占用或不再被允许。</zh-CN>
@@ -1647,6 +2459,10 @@
 			<zh-CN>服务端当前不支持在线更新</zh-CN>
 			<en-US>Server Update Is Unavailable</en-US>
 		</lang>
+		<lang id="clientkicked">
+			<zh-CN>客户端已断开</zh-CN>
+			<en-US>Client Disconnected</en-US>
+		</lang>
 		<lang id="geodataupdated">
 			<zh-CN>Geo 数据已更新</zh-CN>
 			<en-US>Geodata Updated</en-US>
@@ -1674,6 +2490,10 @@
 		<lang id="registrationkeyduplicatepleasereset">
 			<zh-CN>登记口令与其他客户端重复或与 vkey 相同，请重新设置</zh-CN>
 			<en-US>The registration key is used by another client or equals the vkey, please change it</en-US>
+		</lang>
+		<lang id="selectimportfile">
+			<zh-CN>请先选择要导入的文件</zh-CN>
+			<en-US>Select a file to import first</en-US>
 		</lang>
 		<lang id="totalx2">
 			<zh-CN>上下行流量 x 2：估算服务器两侧（访问者与客户端）的实际消耗</zh-CN>
@@ -1760,12 +2580,12 @@
 			<legend>
 				<data>
 					<array id="0">
-						<zh-CN>出口</zh-CN>
-						<en-US>Out</en-US>
-					</array>
-					<array id="1">
 						<zh-CN>入口</zh-CN>
 						<en-US>In</en-US>
+					</array>
+					<array id="1">
+						<zh-CN>出口</zh-CN>
+						<en-US>Out</en-US>
 					</array>
 				</data>
 			</legend>
@@ -1816,12 +2636,8 @@
 						<en-US>SOCKS 5</en-US>
 					</array>
 					<array id="5">
-						<zh-CN>私密代理</zh-CN>
-						<en-US>Secret</en-US>
-					</array>
-					<array id="6">
-						<zh-CN>P2P 连接</zh-CN>
-						<en-US>P2P</en-US>
+						<zh-CN>点对点访问</zh-CN>
+						<en-US>Point-to-point access</en-US>
 					</array>
 				</data>
 			</legend>
@@ -1864,14 +2680,8 @@
 						</array>
 						<array id="5">
 							<name>
-								<zh-CN>私密代理</zh-CN>
-								<en-US>Secret</en-US>
-							</name>
-						</array>
-						<array id="6">
-							<name>
-								<zh-CN>P2P 连接</zh-CN>
-								<en-US>P2P</en-US>
+								<zh-CN>点对点访问</zh-CN>
+								<en-US>Point-to-point access</en-US>
 							</name>
 						</array>
 					</data>
@@ -1890,6 +2700,10 @@
 			<en-US>No results match {0}</en-US>
 		</lang>
 	</bootstrap-select>
+	<lang id="section-overview">
+		<zh-CN>概览</zh-CN>
+		<en-US>Overview</en-US>
+	</lang>
 	<lang id="section-basic">
 		<zh-CN>基本信息</zh-CN>
 		<en-US>Basic Information</en-US>
@@ -1906,13 +2720,25 @@
 		<zh-CN>访问控制与认证</zh-CN>
 		<en-US>Access Control and Authentication</en-US>
 	</lang>
+	<lang id="section-auth">
+		<zh-CN>账号认证</zh-CN>
+		<en-US>Account Authentication</en-US>
+	</lang>
+	<lang id="section-acl">
+		<zh-CN>访问控制</zh-CN>
+		<en-US>Access Control</en-US>
+	</lang>
 	<lang id="section-limits">
 		<zh-CN>流量与有效期</zh-CN>
 		<en-US>Traffic and Expiry</en-US>
 	</lang>
 	<lang id="section-transport">
-		<zh-CN>转发设置</zh-CN>
-		<en-US>Forwarding</en-US>
+		<zh-CN>传输设置</zh-CN>
+		<en-US>Transport</en-US>
+	</lang>
+	<lang id="section-backend">
+		<zh-CN>后端设置</zh-CN>
+		<en-US>Backend</en-US>
 	</lang>
 	<lang id="section-tls">
 		<zh-CN>HTTPS 与证书</zh-CN>
@@ -1942,9 +2768,41 @@
 		<zh-CN>IP 登记设置</zh-CN>
 		<en-US>IP Registration</en-US>
 	</lang>
+	<lang id="info-servicelist">
+		<zh-CN>虚拟后端由 npc 在配置文件里声明，连上后自动出现在这里，断开后消失。复制它的目标，填到 TCP 隧道或域名转发里使用。</zh-CN>
+		<en-US>npc declares virtual backends in its config file; they appear here while it is connected. Copy a target into a TCP tunnel or host to use it.</en-US>
+	</lang>
+	<lang id="word-learnmore">
+		<zh-CN>了解更多</zh-CN>
+		<en-US>Learn more</en-US>
+	</lang>
+	<lang id="section-connections">
+		<zh-CN>连接与历史</zh-CN>
+		<en-US>Connections and History</en-US>
+	</lang>
 	<lang id="section-status">
 		<zh-CN>连接信息</zh-CN>
 		<en-US>Connection Information</en-US>
+	</lang>
+	<lang id="word-details">
+		<zh-CN>详情</zh-CN>
+		<en-US>Details</en-US>
+	</lang>
+	<lang id="word-selectall">
+		<zh-CN>全选（当前页）</zh-CN>
+		<en-US>Select all (current page)</en-US>
+	</lang>
+	<lang id="word-backtotop">
+		<zh-CN>回到顶部</zh-CN>
+		<en-US>Back to top</en-US>
+	</lang>
+	<lang id="word-defaultsort">
+		<zh-CN>默认排序</zh-CN>
+		<en-US>Default order</en-US>
+	</lang>
+	<lang id="word-sortdirection">
+		<zh-CN>切换升降序</zh-CN>
+		<en-US>Reverse sort order</en-US>
 	</lang>
 	<lang id="word-expandadvanced">
 		<zh-CN>全部展开</zh-CN>
@@ -1953,5 +2811,569 @@
 	<lang id="word-collapseadvanced">
 		<zh-CN>全部收起</zh-CN>
 		<en-US>Collapse All</en-US>
+	</lang>
+	<lang id="word-compressalg">
+		<zh-CN>压缩算法（核心协议）</zh-CN>
+		<en-US>Compression algorithm (new protocol)</en-US>
+	</lang>
+	<lang id="word-compressinherit">
+		<zh-CN>跟随客户端</zh-CN>
+		<en-US>Follow the client</en-US>
+	</lang>
+	<lang id="word-compressoff">
+		<zh-CN>不压缩</zh-CN>
+		<en-US>Off</en-US>
+	</lang>
+	<lang id="info-compressalg">
+		<zh-CN>留空跟随客户端的压缩设置；选择算法则只对这条使用该算法，“不压缩”则这条不压缩。</zh-CN>
+		<en-US>Empty follows the client's compression setting; an algorithm applies to this entry only, and Off disables compression for it.</en-US>
+	</lang>
+	<lang id="info-proxyprotocoleach">
+		<zh-CN>每个包：每个 UDP 包都带 PROXY 头；仅首包：只有每个 UDP 会话的第一个包带。</zh-CN>
+		<en-US>Every Datagram: each UDP datagram carries the PROXY header; First Datagram Only: only the first datagram of each UDP session does.</en-US>
+	</lang>
+	<lang id="info-allowrelay">
+		<zh-CN>选“否”时服务端不中转这条隧道，访问端只能与客户端直连。</zh-CN>
+		<en-US>With No, the server does not relay this tunnel; the visitor must connect to the client directly.</en-US>
+	</lang>
+	<lang id="info-locationhelp">
+		<zh-CN>匹配次序：精确 → 前缀（不再试正则）→ 正则（按优先级）→ 最长前缀。路径以 / 开头；正则为 RE2，不自动锚定，请用 ^ 和 $。</zh-CN>
+		<en-US>Order tried: exact, then prefix (no regex), then regexes by priority, then the longest prefix. A path starts with /; regexes are RE2 and unanchored, so use ^ and $.</en-US>
+	</lang>
+	<lang id="info-locph-exact">
+		<zh-CN>/login</zh-CN>
+		<en-US>/login</en-US>
+	</lang>
+	<lang id="info-locph-regex">
+		<zh-CN>^/user/(\d+)$</zh-CN>
+		<en-US>^/user/(\d+)$</en-US>
+	</lang>
+	<lang id="info-lochint-prefix">
+		<zh-CN>以此开头的所有路径；同时命中多条时取最长的。</zh-CN>
+		<en-US>Every path that starts with this; the longest one wins.</en-US>
+	</lang>
+	<lang id="info-lochint-exact">
+		<zh-CN>只匹配这一个路径。</zh-CN>
+		<en-US>Matches this one path only.</en-US>
+	</lang>
+	<lang id="info-lochint-noregex">
+		<zh-CN>前缀命中后直接生效，不再试正则。</zh-CN>
+		<en-US>Once the prefix matches it is used at once, and no regex is tried.</en-US>
+	</lang>
+	<lang id="info-lochint-regex">
+		<zh-CN>匹配整个路径的正则；按优先级从大到小依次试。</zh-CN>
+		<en-US>A regex on the whole path, tried in priority order, highest first.</en-US>
+	</lang>
+	<lang id="info-lochint-regexi">
+		<zh-CN>同正则，字母不分大小写。</zh-CN>
+		<en-US>Like a regex, ignoring letter case.</en-US>
+	</lang>
+	<lang id="info-locwarn">
+		<zh-CN>路径要以 / 开头</zh-CN>
+		<en-US>The path must start with /</en-US>
+	</lang>
+	<lang id="word-priority">
+		<zh-CN>正则优先级</zh-CN>
+		<en-US>Regex priority</en-US>
+	</lang>
+	<lang id="info-priority">
+		<zh-CN>只对正则生效：数大的先试，相同时 ID 小的先试</zh-CN>
+		<en-US>Regex only: higher is tried first, then the smaller ID</en-US>
+	</lang>
+	<lang id="word-subtree">
+		<zh-CN>应用到所有子域</zh-CN>
+		<en-US>Apply to all subdomains</en-US>
+	</lang>
+	<lang id="info-subtree">
+		<zh-CN>开启后，这条通配记录的路径也参与它覆盖的每个具体域名的选路；具体域名同路径的记录优先</zh-CN>
+		<en-US>When on, this wildcard entry's path also takes part in routing for every more specific host it covers; an entry of that host with the same path wins</en-US>
+	</lang>
+	<lang id="word-routesimple">
+		<zh-CN>简单</zh-CN>
+		<en-US>Simple</en-US>
+	</lang>
+	<lang id="word-routeadvanced">
+		<zh-CN>高级</zh-CN>
+		<en-US>Advanced</en-US>
+	</lang>
+	<lang id="info-routewhat">
+		<zh-CN>你想转发什么？</zh-CN>
+		<en-US>What do you want to forward?</en-US>
+	</lang>
+	<lang id="word-routesite">
+		<zh-CN>整个网站</zh-CN>
+		<en-US>The whole site</en-US>
+	</lang>
+	<lang id="info-routesite">
+		<zh-CN>这个域名下的所有路径</zh-CN>
+		<en-US>Every path of this domain</en-US>
+	</lang>
+	<lang id="word-routedir">
+		<zh-CN>某个目录</zh-CN>
+		<en-US>A directory</en-US>
+	</lang>
+	<lang id="info-routedir">
+		<zh-CN>这个目录下的所有路径，如 /api/ 下的一切</zh-CN>
+		<en-US>Every path under a directory, such as everything under /api/</en-US>
+	</lang>
+	<lang id="info-locph-dir">
+		<zh-CN>/api/</zh-CN>
+		<en-US>/api/</en-US>
+	</lang>
+	<lang id="word-routenoregex">
+		<zh-CN>不让正则抢走这个目录</zh-CN>
+		<en-US>Keep patterns off this directory</en-US>
+	</lang>
+	<lang id="info-routenoregex">
+		<zh-CN>开启后，这个目录下的请求不再交给“按规则匹配”的记录。</zh-CN>
+		<en-US>When on, requests under this directory are not handed to pattern entries.</en-US>
+	</lang>
+	<lang id="word-routepage">
+		<zh-CN>单个页面</zh-CN>
+		<en-US>A single page</en-US>
+	</lang>
+	<lang id="info-routepage">
+		<zh-CN>只匹配这一个路径，如 /login</zh-CN>
+		<en-US>Only this exact path, such as /login</en-US>
+	</lang>
+	<lang id="word-routeregex">
+		<zh-CN>按规则匹配</zh-CN>
+		<en-US>By pattern</en-US>
+	</lang>
+	<lang id="info-routeregex">
+		<zh-CN>正则表达式，适合按后缀或格式匹配（进阶）</zh-CN>
+		<en-US>A regular expression, to match by suffix or shape (advanced)</en-US>
+	</lang>
+	<lang id="word-routefold">
+		<zh-CN>不区分大小写</zh-CN>
+		<en-US>Ignore case</en-US>
+	</lang>
+	<lang id="info-routeregexhint">
+		<zh-CN>RE2 正则，在路径中查找，不自动锚定：^ 是开头，$ 是结尾。如 \.(png|jpg)$ 匹配图片。</zh-CN>
+		<en-US>RE2, searched in the path and not anchored: ^ is the start, $ the end. For example \.(png|jpg)$ matches images.</en-US>
+	</lang>
+	<lang id="info-locph-raw">
+		<zh-CN>/api/、= /login 或 ~ \.php$</zh-CN>
+		<en-US>/api/, = /login or ~ \.php$</en-US>
+	</lang>
+	<lang id="info-routeneeddir">
+		<zh-CN>请填写目录，如 /api/</zh-CN>
+		<en-US>Enter the directory, such as /api/</en-US>
+	</lang>
+	<lang id="info-routeneedpage">
+		<zh-CN>请填写页面路径，如 /login</zh-CN>
+		<en-US>Enter the page path, such as /login</en-US>
+	</lang>
+	<lang id="info-routeneedregex">
+		<zh-CN>请填写正则表达式</zh-CN>
+		<en-US>Enter the regular expression</en-US>
+	</lang>
+	<lang id="info-routeinvalid">
+		<zh-CN>无法保存：{msg}</zh-CN>
+		<en-US>Cannot be saved: {msg}</en-US>
+	</lang>
+	<lang id="word-routepreview">
+		<zh-CN>预览</zh-CN>
+		<en-US>Preview</en-US>
+	</lang>
+	<lang id="info-routeplace">
+		<zh-CN>在该域名中排第 {n} 条，共 {total} 条</zh-CN>
+		<en-US>Number {n} of {total} in this domain</en-US>
+	</lang>
+	<lang id="info-routedup">
+		<zh-CN>该域名已有同一路径的记录，保存会失败</zh-CN>
+		<en-US>This domain already has an entry for this path; saving fails</en-US>
+	</lang>
+	<lang id="info-routeshadowed">
+		<zh-CN>会被 {entry} 挡住：它先试，能匹配本条的路径（如 {path}）</zh-CN>
+		<en-US>Blocked by {entry}: it is tried first and matches this entry's paths (such as {path})</en-US>
+	</lang>
+	<lang id="info-routetie">
+		<zh-CN>会被 {entry} 挡住：两者优先级相同，都匹配 {path}，对方先试</zh-CN>
+		<en-US>Blocked by {entry}: both have the same priority and match {path}; it is tried first</en-US>
+	</lang>
+	<lang id="info-routenoregexblock">
+		<zh-CN>会被 {entry} 挡住：它是不让正则抢走的目录，{path} 不会再试本条</zh-CN>
+		<en-US>Blocked by {entry}: that directory keeps patterns off, so {path} never tries this entry</en-US>
+	</lang>
+	<lang id="info-routeblocks">
+		<zh-CN>本条会挡住 {entry}（如 {path}）</zh-CN>
+		<en-US>This entry blocks {entry} (such as {path})</en-US>
+	</lang>
+	<lang id="info-routemovelater">
+		<zh-CN>保存后可一键调到前面</zh-CN>
+		<en-US>After saving it can be moved ahead in one step</en-US>
+	</lang>
+	<lang id="info-routeimpact">
+		<zh-CN>会影响 {n} 个域名：{hosts}</zh-CN>
+		<en-US>Affects {n} domains: {hosts}</en-US>
+	</lang>
+	<lang id="info-routeimpactnone">
+		<zh-CN>目前没有具体域名受影响；以后新建的子域名会自动继承</zh-CN>
+		<en-US>No specific domain is affected now; subdomains added later inherit it</en-US>
+	</lang>
+	<lang id="info-routeimpactown">
+		<zh-CN>已有同一路径的记录、不受影响：{hosts}</zh-CN>
+		<en-US>Have their own entry for this path and are not affected: {hosts}</en-US>
+	</lang>
+	<lang id="info-routeimpactexcluded">
+		<zh-CN>设为不继承：{hosts}</zh-CN>
+		<en-US>Left out: {hosts}</en-US>
+	</lang>
+	<lang id="word-addsample">
+		<zh-CN>添加测试路径</zh-CN>
+		<en-US>Add a test path</en-US>
+	</lang>
+	<lang id="word-samplepath">
+		<zh-CN>测试路径</zh-CN>
+		<en-US>Test path</en-US>
+	</lang>
+	<lang id="info-sampleours">
+		<zh-CN>由本条处理</zh-CN>
+		<en-US>Served by this entry</en-US>
+	</lang>
+	<lang id="info-samplerewrite">
+		<zh-CN>，发往目标的路径为 {path}</zh-CN>
+		<en-US>, sent to the target as {path}</en-US>
+	</lang>
+	<lang id="info-sampletaken">
+		<zh-CN>匹配，但由 {entry} 处理</zh-CN>
+		<en-US>Matches, but {entry} serves it</en-US>
+	</lang>
+	<lang id="info-samplenomatch">
+		<zh-CN>不匹配，由 {entry} 处理</zh-CN>
+		<en-US>Does not match; {entry} serves it</en-US>
+	</lang>
+	<lang id="info-samplenomatch404">
+		<zh-CN>不匹配，也没有别的记录处理（404）</zh-CN>
+		<en-US>Does not match, and no other entry serves it (404)</en-US>
+	</lang>
+	<lang id="info-samplenone">
+		<zh-CN>没有记录处理（404）</zh-CN>
+		<en-US>No entry serves it (404)</en-US>
+	</lang>
+	<lang id="info-routefrom">
+		<zh-CN>来自 {host}</zh-CN>
+		<en-US>from {host}</en-US>
+	</lang>
+	<lang id="info-routesavedwarn">
+		<zh-CN>已保存，但有冲突：</zh-CN>
+		<en-US>Saved, with a conflict:</en-US>
+	</lang>
+	<lang id="word-movefront">
+		<zh-CN>调到前面</zh-CN>
+		<en-US>Move ahead</en-US>
+	</lang>
+	<lang id="word-backtolist">
+		<zh-CN>返回列表</zh-CN>
+		<en-US>Back to the list</en-US>
+	</lang>
+	<lang id="word-subtreeexclude">
+		<zh-CN>这些子域不继承</zh-CN>
+		<en-US>Subdomains left out</en-US>
+	</lang>
+	<lang id="info-subtreeexcludeph">
+		<zh-CN>x.example.com, *.dev.example.com</zh-CN>
+		<en-US>x.example.com, *.dev.example.com</en-US>
+	</lang>
+	<lang id="info-subtreeexclude">
+		<zh-CN>每行一个域名或通配，如 *.dev.example.com，它们不继承这条记录。也可在域名列表里点“本域名不继承”。</zh-CN>
+		<en-US>One domain or wildcard per line, such as *.dev.example.com; they do not inherit this entry. The domain list's "Don't inherit here" does the same.</en-US>
+	</lang>
+	<lang id="word-reaches">
+		<zh-CN>应用到</zh-CN>
+		<en-US>Applies to</en-US>
+	</lang>
+	<lang id="info-reachnone">
+		<zh-CN>暂无具体域名</zh-CN>
+		<en-US>no specific domain yet</en-US>
+	</lang>
+	<lang id="word-reachown">
+		<zh-CN>自有同路径</zh-CN>
+		<en-US>Own entry for the path</en-US>
+	</lang>
+	<lang id="word-reachexcluded">
+		<zh-CN>不继承</zh-CN>
+		<en-US>Left out</en-US>
+	</lang>
+	<lang id="word-reinherit">
+		<zh-CN>恢复继承</zh-CN>
+		<en-US>Inherit again</en-US>
+	</lang>
+	<lang id="word-overridehere">
+		<zh-CN>在本域名覆盖</zh-CN>
+		<en-US>Override here</en-US>
+	</lang>
+	<lang id="word-noinherit">
+		<zh-CN>本域名不继承</zh-CN>
+		<en-US>Don't inherit here</en-US>
+	</lang>
+	<lang id="info-notinherited">
+		<zh-CN>本域名已设为不继承</zh-CN>
+		<en-US>Not inherited here</en-US>
+	</lang>
+	<lang id="info-inheritchip">
+		<zh-CN>受 {host} 影响 · {n} 条</zh-CN>
+		<en-US>From {host} · {n}</en-US>
+	</lang>
+	<lang id="info-inheritchipoff">
+		<zh-CN>（{n} 条不继承）</zh-CN>
+		<en-US> ({n} left out)</en-US>
+	</lang>
+	<lang id="word-routeorder">
+		<zh-CN>生效次序</zh-CN>
+		<en-US>Effective order</en-US>
+	</lang>
+	<lang id="word-loc-exact">
+		<zh-CN>精确</zh-CN>
+		<en-US>Exact</en-US>
+	</lang>
+	<lang id="word-loc-prefix">
+		<zh-CN>前缀</zh-CN>
+		<en-US>Prefix</en-US>
+	</lang>
+	<lang id="word-loc-prefix_noregex">
+		<zh-CN>前缀（不再试正则）</zh-CN>
+		<en-US>Prefix (no regex)</en-US>
+	</lang>
+	<lang id="word-loc-regex">
+		<zh-CN>正则</zh-CN>
+		<en-US>Regex</en-US>
+	</lang>
+	<lang id="word-loc-regex_fold">
+		<zh-CN>正则（忽略大小写）</zh-CN>
+		<en-US>Regex (ignore case)</en-US>
+	</lang>
+	<lang id="word-loc-invalid">
+		<zh-CN>无效</zh-CN>
+		<en-US>Invalid</en-US>
+	</lang>
+	<lang id="word-loc-duplicate">
+		<zh-CN>重复</zh-CN>
+		<en-US>Duplicate</en-US>
+	</lang>
+	<lang id="word-loc-other">
+		<zh-CN>其他客户端</zh-CN>
+		<en-US>Other client</en-US>
+	</lang>
+	<lang id="word-movup">
+		<zh-CN>上移</zh-CN>
+		<en-US>Move up</en-US>
+	</lang>
+	<lang id="word-movdown">
+		<zh-CN>下移</zh-CN>
+		<en-US>Move down</en-US>
+	</lang>
+	<lang id="word-hittest">
+		<zh-CN>命中测试</zh-CN>
+		<en-US>Hit test</en-US>
+	</lang>
+	<lang id="info-hittest">
+		<zh-CN>输入域名和路径，查看哪条记录生效（与转发使用同一选路）</zh-CN>
+		<en-US>Enter a host and path to see which entry serves it (same selection as the proxy)</en-US>
+	</lang>
+	<lang id="word-hittestrun">
+		<zh-CN>测试</zh-CN>
+		<en-US>Test</en-US>
+	</lang>
+	<lang id="word-chain">
+		<zh-CN>祖先链</zh-CN>
+		<en-US>Ancestor chain</en-US>
+	</lang>
+	<lang id="word-winner">
+		<zh-CN>生效记录</zh-CN>
+		<en-US>Winning entry</en-US>
+	</lang>
+	<lang id="word-nowinner">
+		<zh-CN>没有记录命中（404）</zh-CN>
+		<en-US>No entry matches (404)</en-US>
+	</lang>
+	<lang id="word-captures">
+		<zh-CN>捕获组</zh-CN>
+		<en-US>Captures</en-US>
+	</lang>
+	<lang id="word-rewritten">
+		<zh-CN>重写后路径</zh-CN>
+		<en-US>Rewritten path</en-US>
+	</lang>
+	<lang id="word-inherited">
+		<zh-CN>继承</zh-CN>
+		<en-US>Inherited</en-US>
+	</lang>
+	<lang id="word-overridden">
+		<zh-CN>被本站同路径覆盖</zh-CN>
+		<en-US>Overridden by this site</en-US>
+	</lang>
+	<lang id="word-skipped-no_route_on_side">
+		<zh-CN>跳过：该协议下无启用记录</zh-CN>
+		<en-US>Skipped: no enabled entry for this scheme</en-US>
+	</lang>
+	<lang id="word-outcome-won">
+		<zh-CN>生效</zh-CN>
+		<en-US>Wins</en-US>
+	</lang>
+	<lang id="word-outcome-no_match">
+		<zh-CN>不匹配</zh-CN>
+		<en-US>No match</en-US>
+	</lang>
+	<lang id="word-outcome-invalid">
+		<zh-CN>无效，不参与</zh-CN>
+		<en-US>Invalid, never matches</en-US>
+	</lang>
+	<lang id="word-outcome-lost_to_exact">
+		<zh-CN>被精确匹配挡住</zh-CN>
+		<en-US>Lost to an exact match</en-US>
+	</lang>
+	<lang id="word-outcome-lost_to_noregex_prefix">
+		<zh-CN>被 ^~ 前缀挡住</zh-CN>
+		<en-US>Blocked by a ^~ prefix</en-US>
+	</lang>
+	<lang id="word-outcome-lost_to_earlier_regex">
+		<zh-CN>输给更前面的正则</zh-CN>
+		<en-US>Lost to an earlier regex</en-US>
+	</lang>
+	<lang id="word-outcome-lost_to_longer_prefix">
+		<zh-CN>被更长前缀挡住</zh-CN>
+		<en-US>Lost to a longer prefix</en-US>
+	</lang>
+	<lang id="word-outcome-lost_tie">
+		<zh-CN>同等条件下输给更近的站点或更小 ID</zh-CN>
+		<en-US>Lost a tie to a nearer site or smaller ID</en-US>
+	</lang>
+	<lang id="word-outcome-lost_to_regex">
+		<zh-CN>输给正则</zh-CN>
+		<en-US>Lost to a regex</en-US>
+	</lang>
+	<lang id="word-outcome-lost_to_prefix">
+		<zh-CN>输给前缀</zh-CN>
+		<en-US>Lost to a prefix</en-US>
+	</lang>
+	<lang id="word-warn-shadowed_by_regex">
+		<zh-CN>被更前面的正则完全盖住</zh-CN>
+		<en-US>Fully shadowed by an earlier regex</en-US>
+	</lang>
+	<lang id="word-warn-blocked_by_noregex">
+		<zh-CN>被 ^~ 前缀挡住，不会被试</zh-CN>
+		<en-US>Blocked by a ^~ prefix, never tried</en-US>
+	</lang>
+	<lang id="word-warn-equal_priority_overlap">
+		<zh-CN>与同优先级正则重叠，按 ID 决定次序</zh-CN>
+		<en-US>Overlaps a regex of equal priority; ID decides</en-US>
+	</lang>
+	<lang id="word-movgrip">
+		<zh-CN>拖动调整次序（或按上、下方向键）</zh-CN>
+		<en-US>Drag to reorder (or press Up or Down)</en-US>
+	</lang>
+	<lang id="word-inheritfrom">
+		<zh-CN>继承自</zh-CN>
+		<en-US>Inherited from</en-US>
+	</lang>
+	<lang id="word-source">
+		<zh-CN>来源</zh-CN>
+		<en-US>Source</en-US>
+	</lang>
+	<lang id="word-edit">
+		<zh-CN>编辑</zh-CN>
+		<en-US>Edit</en-US>
+	</lang>
+	<lang id="word-more">
+		<zh-CN>更多操作</zh-CN>
+		<en-US>More actions</en-US>
+	</lang>
+	<lang id="word-selectmode">
+		<zh-CN>选择</zh-CN>
+		<en-US>Select</en-US>
+	</lang>
+	<lang id="word-selectdone">
+		<zh-CN>完成</zh-CN>
+		<en-US>Done</en-US>
+	</lang>
+	<lang id="word-selectvisible">
+		<zh-CN>全选当前结果</zh-CN>
+		<en-US>Select all shown</en-US>
+	</lang>
+	<lang id="info-selectedcount">
+		<zh-CN>已选 {count} 条</zh-CN>
+		<en-US>{count} selected</en-US>
+	</lang>
+	<lang id="info-hostsearch">
+		<zh-CN>搜索域名、路径、目标或备注</zh-CN>
+		<en-US>Search host, path, target or remark</en-US>
+	</lang>
+	<lang id="info-hostsummary">
+		<zh-CN>{hosts} 个域名 · {routes} 条路由</zh-CN>
+		<en-US>{hosts} hosts · {routes} routes</en-US>
+	</lang>
+	<lang id="info-nomatch">
+		<zh-CN>没有匹配的结果</zh-CN>
+		<en-US>No matches</en-US>
+	</lang>
+	<lang id="info-nohosts">
+		<zh-CN>还没有域名转发</zh-CN>
+		<en-US>No domains yet</en-US>
+	</lang>
+	<lang id="info-appliesto">
+		<zh-CN>应用到 {n} 个子域</zh-CN>
+		<en-US>Applies to {n} subdomains</en-US>
+	</lang>
+	<lang id="info-routecount">
+		<zh-CN>{n} 条</zh-CN>
+		<en-US>{n} routes</en-US>
+	</lang>
+	<lang id="word-addroute">
+		<zh-CN>新增路由</zh-CN>
+		<en-US>Add route</en-US>
+	</lang>
+	<lang id="word-opensite">
+		<zh-CN>打开站点</zh-CN>
+		<en-US>Open site</en-US>
+	</lang>
+	<lang id="word-candidates">
+		<zh-CN>其他候选</zh-CN>
+		<en-US>Other candidates</en-US>
+	</lang>
+	<lang id="info-routehidden">
+		<zh-CN>该记录不在此列表中</zh-CN>
+		<en-US>That entry is not in this list</en-US>
+	</lang>
+	<lang id="word-loadfail">
+		<zh-CN>加载失败</zh-CN>
+		<en-US>Failed to load</en-US>
+	</lang>
+	<lang id="info-filterclient">
+		<zh-CN>所有客户端</zh-CN>
+		<en-US>All clients</en-US>
+	</lang>
+	<lang id="info-filterstatus">
+		<zh-CN>所有连接状态</zh-CN>
+		<en-US>Any connection</en-US>
+	</lang>
+	<lang id="info-filterstate">
+		<zh-CN>所有启用状态</zh-CN>
+		<en-US>Any enabled state</en-US>
+	</lang>
+	<lang id="word-detailsall">
+		<zh-CN>显示全部</zh-CN>
+		<en-US>Show all</en-US>
+	</lang>
+	<lang id="word-detailsless">
+		<zh-CN>收起</zh-CN>
+		<en-US>Show less</en-US>
+	</lang>
+	<lang id="word-filter">
+		<zh-CN>筛选</zh-CN>
+		<en-US>Filter</en-US>
+	</lang>
+	<lang id="word-clearfilter">
+		<zh-CN>清除</zh-CN>
+		<en-US>Clear</en-US>
+	</lang>
+	<lang id="word-autorefreshon">
+		<zh-CN>自动刷新：开</zh-CN>
+		<en-US>Auto refresh: on</en-US>
+	</lang>
+	<lang id="word-autorefreshoff">
+		<zh-CN>自动刷新：关</zh-CN>
+		<en-US>Auto refresh: off</en-US>
 	</lang>
 </content>

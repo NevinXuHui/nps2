@@ -14,18 +14,23 @@ import (
 	"testing"
 	"time"
 
+	"crypto/tls"
+	"github.com/djylb/nps/lib/acl"
 	"github.com/djylb/nps/lib/conn"
 	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/index"
-	"github.com/djylb/nps/server/proxy"
-	"github.com/djylb/nps/server/proxy/httpproxy"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/proxy"
+	"github.com/djylb/nps/server/httpproxy"
 )
 
 type forwardingBridge struct{}
 
-func (forwardingBridge) IsServer() bool                { return true }
-func (forwardingBridge) CliProcess(*conn.Conn, string) {}
-func (forwardingBridge) SendLinkInfo(_ int, l *conn.Link, _ *file.Tunnel) (net.Conn, error) {
+func (forwardingBridge) IsServer() bool                   { return true }
+func (forwardingBridge) CliProcess(*conn.Conn, string)    {}
+func (b forwardingBridge) Session(int) conn.ClientSession { return b }
+func (forwardingBridge) LinkCert() *tls.Certificate       { return nil }
+func (forwardingBridge) GlobalSource() *acl.Source        { return nil }
+func (forwardingBridge) OpenLink(l *conn.Link, _ int) (net.Conn, error) {
 	return net.Dial(l.ConnType, l.Host)
 }
 
@@ -39,10 +44,11 @@ func TestClusterClientRebindActiveForwarding(t *testing.T) {
 		}
 		return
 	}
-	if err := file.ConfigureCluster(&reviewCommandBackend{}, "a"); err != nil {
+	db := file.New(t.TempDir())
+	if err := db.JsonDb.ConfigureCluster(&reviewCommandBackend{}, "a"); err != nil {
 		t.Fatal(err)
 	}
-	db := file.GetDb()
+
 	db.JsonDb.RunPath = t.TempDir()
 	c := &file.Client{Id: 1, Cnf: &file.Config{}, Flow: &file.Flow{}}
 	if err := db.JsonDb.ClusterSave("clients", c); err != nil {
@@ -92,8 +98,9 @@ func TestClusterClientRebindActiveForwarding(t *testing.T) {
 	h := &file.Host{Id: 103, Node: "a", Host: "rebind.test", Scheme: "all", Location: "/", Client: c, Flow: &file.Flow{}, Target: &file.Target{LocalProxy: true, TargetStr: strings.TrimPrefix(backend.URL, "http://")}}
 	db.JsonDb.Tasks.Store(task.Id, task)
 	db.JsonDb.Tasks.Store(ut.Id, ut)
-	db.JsonDb.Hosts.Store(h.Id, h)
-	file.HostIndex.Add(h.Host, h.Id)
+	if err := db.NewHost(h); err != nil {
+		t.Fatal(err)
+	}
 	ts := proxy.NewTunnelModeServer(proxy.ProcessTunnel, forwardingBridge{}, task, true)
 	defer ts.Close()
 	us := proxy.NewUdpModeServer(forwardingBridge{}, ut, true)
@@ -102,7 +109,7 @@ func TestClusterClientRebindActiveForwarding(t *testing.T) {
 	}
 	go us.Start()
 	defer us.Close()
-	hp := httpproxy.NewHttpProxy(forwardingBridge{}, nil, 0, 0, 0, "", false, true, index.NewAnyIntIndex())
+	hp := httpproxy.NewHttpProxy(db, forwardingBridge{}, nil, 0, 0, 0, "", false, true, httpproxy.NewPlans())
 	hp.ResponseHeaderTimeout = 5 * time.Second
 	hs := httpproxy.NewHttpServer(hp, nil)
 	httpFront := httptest.NewServer(hs.NewServer(0, "http").Handler)
@@ -117,7 +124,7 @@ func TestClusterClientRebindActiveForwarding(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 300; i++ {
-			next := &file.Client{Id: 1, Cnf: &file.Config{Compress: i%2 == 0}, Flow: &file.Flow{FlowLimit: int64(1000 + i)}, MaxConn: 1000 + i%2, SourceLists: file.SourceLists{BlackIpList: []string{fmt.Sprintf("192.0.2.%d", 1+i%2)}}}
+			next := &file.Client{Id: 1, Cnf: &file.Config{Compress: i%2 == 0}, Flow: &file.Flow{FlowLimit: int64(1000 + i)}, MaxConn: 1000 + i%2, SourceLists: model.SourceLists{BlackIpList: []string{fmt.Sprintf("192.0.2.%d", 1+i%2)}}}
 			if e := db.JsonDb.ClusterSave("clients", next); e != nil {
 				t.Error(e)
 				break

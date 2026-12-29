@@ -4,9 +4,8 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/clock"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
 	webservice "github.com/djylb/nps/web/service"
 	"github.com/djylb/nps/web/ui"
 )
@@ -38,8 +37,8 @@ func (a *App) bootstrapPayloadWithShellAssets(c Context, shellAssets ui.Manageme
 	if a != nil {
 		nodeID = a.NodeID
 	}
-	if file.ClusterEnabled() {
-		nodeID = file.ClusterNode()
+	if a != nil && a.Services.Backend.ClusterEnabled() {
+		nodeID = a.Services.Backend.ClusterNode()
 	}
 	identity := currentSessionIdentityWithResolverAndFallback(c, permissions, cfg.Web.Username)
 	authenticated := c.SessionValue("auth") == true
@@ -84,7 +83,6 @@ func (a *App) bootstrapPayloadWithShellAssets(c Context, shellAssets ui.Manageme
 			AllowTunnelNumLimit:     cfg.Feature.AllowTunnelNumLimit,
 			AllowLocalProxy:         cfg.Feature.AllowLocalProxy,
 			AllowUserLocal:          cfg.Feature.AllowUserLocal,
-			AllowSecretLink:         cfg.Feature.AllowSecretLink,
 			AllowUserChangeUsername: cfg.Feature.AllowUserChangeUsername,
 			SystemInfoDisplay:       cfg.Feature.SystemInfoDisplay,
 			OpenCaptcha:             cfg.Feature.OpenCaptcha,
@@ -143,8 +141,10 @@ func (a *App) bootstrapPayloadWithShellAssets(c Context, shellAssets ui.Manageme
 		},
 		Request: c.Metadata(),
 	}
-	if cert, err := crypt.GetRSAPublicKeyPEM(); err == nil {
-		payload.PublicKey = cert
+	if a != nil {
+		if cert, err := a.Identity.RSAPublicKeyPEM(); err == nil {
+			payload.PublicKey = cert
+		}
 	}
 	return payload
 }
@@ -163,12 +163,12 @@ func (a *App) GetAuthKey(c Context) {
 }
 
 func (a *App) GetTime(c Context) {
-	c.RespondJSON(200, TimeResponse{Time: common.TimeNow().Unix()})
+	c.RespondJSON(200, TimeResponse{Time: clock.Now().Unix()})
 }
 
 func (a *App) GetCert(c Context) {
 	response := CertResponse{Status: 0}
-	if cert, err := crypt.GetRSAPublicKeyPEM(); err == nil {
+	if cert, err := a.Identity.RSAPublicKeyPEM(); err == nil {
 		response.Status = 1
 		response.Cert = cert
 	}
@@ -176,11 +176,7 @@ func (a *App) GetCert(c Context) {
 }
 
 func (a *App) Logout(c Context) {
-	a.Emit(c, Event{
-		Name:     "session.logout",
-		Resource: "session",
-		Action:   "logout",
-	})
+	logLogout(c, a.currentConfig())
 	_ = clearSessionIdentity(c)
 	_ = c.DeleteSessionValue("login_nonce")
 	ajax(c, "logout success", 1)

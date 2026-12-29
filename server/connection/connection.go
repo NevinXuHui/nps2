@@ -1,176 +1,159 @@
 package connection
 
 import (
+	"context"
 	"fmt"
 	"net"
-	"os"
-	"time"
+	"slices"
+	"strconv"
+	"sync/atomic"
 
-	"github.com/djylb/nps/lib/logs"
-	"github.com/djylb/nps/lib/mux"
-	"github.com/djylb/nps/lib/pmux"
+	"github.com/djylb/nps/lib/logevent"
 	"github.com/djylb/nps/lib/servercfg"
+	"github.com/djylb/slogx"
 )
 
-var pMux *pmux.PortMux
-var BridgeIp string
-var BridgeHost string
-var BridgeTcpIp string
-var BridgeKcpIp string
-var BridgeQuicIp string
-var BridgeTlsIp string
-var BridgeWsIp string
-var BridgeWssIp string
-var BridgePort int
-var BridgeTcpPort int
-var BridgeKcpPort int
-var BridgeQuicPort int
-var BridgeTlsPort int
-var BridgeWsPort int
-var BridgeWssPort int
-var BridgePath string
-var BridgeTrustedIps string
-var BridgeRealIpHeader string
-var HttpIp string
-var HttpPort int
-var HttpsPort int
-var Http3Port int
-var WebIp string
-var WebPort int
-var P2pIp string
-var P2pPort int
-var QuicAlpn []string
-var QuicKeepAliveSec int
-var QuicIdleTimeoutSec int
-var QuicMaxStreams int64
-var MuxPingIntervalSec int
+var pMux *portMux
 
-func InitConnectionService() {
+// network holds the listener settings nps started with: listeners keep
+// them until a restart, whatever a reload of the config says.
+var network atomic.Pointer[servercfg.NetworkConfig]
+
+// Network returns the listener settings nps started with.
+func Network() servercfg.NetworkConfig {
+	if n := network.Load(); n != nil {
+		return *n
+	}
+	return servercfg.NetworkConfig{}
+}
+
+// Configure sets the listener settings without opening anything.
+func Configure(n servercfg.NetworkConfig) {
+	n.QUICALPNList = slices.Clone(n.QUICALPNList)
+	network.Store(&n)
+}
+
+// InitConnectionService loads the listener settings and, when several
+// listeners share the bridge port, opens the port multiplexer on it.
+func InitConnectionService() error {
 	cfg := servercfg.Current()
-	BridgeIp = cfg.Network.BridgeIP
-	BridgeHost = cfg.Network.BridgeHost
-	BridgeTcpIp = cfg.Network.BridgeTCPIP
-	BridgeKcpIp = cfg.Network.BridgeKCPIP
-	BridgeQuicIp = cfg.Network.BridgeQUICIP
-	BridgeTlsIp = cfg.Network.BridgeTLSIP
-	BridgeWsIp = cfg.Network.BridgeWSIP
-	BridgeWssIp = cfg.Network.BridgeWSSIP
-	BridgePort = cfg.Network.BridgePort
-	BridgeTcpPort = cfg.Network.BridgeTCPPort
-	BridgeKcpPort = cfg.Network.BridgeKCPPort
-	BridgeQuicPort = cfg.Network.BridgeQUICPort
-	BridgeTlsPort = cfg.Network.BridgeTLSPort
-	BridgeWsPort = cfg.Network.BridgeWSPort
-	BridgeWssPort = cfg.Network.BridgeWSSPort
-	BridgePath = cfg.Network.BridgePath
-	BridgeTrustedIps = cfg.Network.BridgeTrustedIPs
-	BridgeRealIpHeader = cfg.Network.BridgeRealIPHeader
-	HttpIp = cfg.Network.HTTPProxyIP
-	HttpPort = cfg.Network.HTTPProxyPort
-	HttpsPort = cfg.Network.HTTPSProxyPort
-	Http3Port = cfg.Network.HTTP3ProxyPort
-	WebIp = cfg.Network.WebIP
-	WebPort = cfg.Network.WebPort
-	P2pIp = cfg.Network.P2PIP
-	P2pPort = cfg.Network.P2PPort
-	QuicAlpn = append([]string(nil), cfg.Network.QUICALPNList...)
-	QuicKeepAliveSec = cfg.Network.QUICKeepAlivePeriod
-	QuicIdleTimeoutSec = cfg.Network.QUICMaxIdleTimeout
-	QuicMaxStreams = cfg.Network.QUICMaxIncomingStreams
-	MuxPingIntervalSec = cfg.Network.MuxPingInterval
-	mux.PingInterval = time.Duration(MuxPingIntervalSec) * time.Second
+	Configure(cfg.Network)
+	n := Network()
 
-	if BridgePort != 0 && (HttpPort == BridgePort || HttpsPort == BridgePort || WebPort == BridgePort || BridgeTlsPort == BridgePort) {
-		if BridgePort <= 0 || BridgePort > 65535 {
-			logs.Error("Invalid bridge port %d", BridgePort)
-			os.Exit(0)
+	if n.BridgePort != 0 && (n.HTTPProxyPort == n.BridgePort || n.HTTPSProxyPort == n.BridgePort || n.WebPort == n.BridgePort || n.BridgeTLSPort == n.BridgePort) {
+		if !validPort(n.BridgePort) {
+			return fmt.Errorf("invalid bridge port %d", n.BridgePort)
 		}
 		var err error
-		if pMux, err = pmux.NewPortMux(BridgePort, cfg.Web.Host, cfg.Network.BridgeHost); err != nil {
-			logs.Error("Port multiplexing on %d failed: %v", BridgePort, err)
-			os.Exit(1)
+		if pMux, err = newPortMux(n.BridgePort, cfg.Web.Host, cfg.Network.BridgeHost); err != nil {
+			return fmt.Errorf("port multiplexing on %d: %w", n.BridgePort, err)
 		}
 	}
+	return nil
 }
 
-func GetBridgeTcpListener() (net.Listener, error) {
-	logs.Info("server start, the bridge type is tcp, the bridge port is %d", BridgeTcpPort)
-	if BridgeTcpPort <= 0 || BridgeTcpPort > 65535 {
-		return nil, fmt.Errorf("invalid tcp bridge port %d", BridgeTcpPort)
+func (k Kind) String() string {
+	switch k {
+	case KindBridgeTCP:
+		return "tcp bridge"
+	case KindBridgeTLS:
+		return "tls bridge"
+	case KindBridgeWS:
+		return "ws bridge"
+	case KindBridgeWSS:
+		return "wss bridge"
+	case KindHTTP:
+		return "http proxy"
+	case KindHTTPS:
+		return "https proxy"
+	case KindWeb:
+		return "web manager"
+	case KindMix:
+		return "mixed bridge"
+	default:
+		return fmt.Sprintf("kind(%d)", int(k))
 	}
-	if pMux != nil && BridgeTcpPort == BridgePort {
-		return pMux.GetClientListener(), nil
-	}
-	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(BridgeTcpIp), Port: BridgeTcpPort})
 }
 
-func GetBridgeTlsListener() (net.Listener, error) {
-	logs.Info("server start, the bridge type is tls, the bridge port is %d", BridgeTlsPort)
-	if BridgeTlsPort <= 0 || BridgeTlsPort > 65535 {
-		return nil, fmt.Errorf("invalid tls bridge port %d", BridgeTlsPort)
+// address returns the configured ip and port of one listener.
+func address(n *servercfg.NetworkConfig, k Kind) (string, int, bool) {
+	switch k {
+	case KindBridgeTCP:
+		return n.BridgeTCPIP, n.BridgeTCPPort, true
+	case KindBridgeTLS:
+		return n.BridgeTLSIP, n.BridgeTLSPort, true
+	case KindBridgeWS:
+		return n.BridgeWSIP, n.BridgeWSPort, true
+	case KindBridgeWSS:
+		return n.BridgeWSSIP, n.BridgeWSSPort, true
+	case KindHTTP:
+		return n.HTTPProxyIP, n.HTTPProxyPort, true
+	case KindHTTPS:
+		return n.HTTPProxyIP, n.HTTPSProxyPort, true
+	case KindWeb:
+		return n.WebIP, n.WebPort, true
+	case KindMix:
+		return n.MixIP, n.MixPort, true
+	default:
+		return "", 0, false
 	}
-	if pMux != nil && BridgeTlsPort == BridgePort {
-		return pMux.GetClientTlsListener(), nil
-	}
-	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(BridgeTlsIp), Port: BridgeTlsPort})
 }
 
-func GetBridgeWsListener() (net.Listener, error) {
-	logs.Info("server start, the bridge type is ws, the bridge port is %d, the bridge path is %s", BridgeWsPort, BridgePath)
-	if BridgeWsPort <= 0 || BridgeWsPort > 65535 {
-		return nil, fmt.Errorf("invalid ws bridge port %d", BridgeWsPort)
+// Listen opens the listener of kind k on its configured address, or takes
+// its share of the port multiplexer when it sits on the bridge port.
+func Listen(k Kind) (net.Listener, error) {
+	n := Network()
+	ip, port, ok := address(&n, k)
+	if !ok {
+		return nil, fmt.Errorf("unknown listener %v", k)
 	}
-	if pMux != nil && BridgeWsPort == BridgePort {
-		return pMux.GetClientWsListener(), nil
+	if !validPort(port) {
+		return nil, fmt.Errorf("invalid %v port %d", k, port)
 	}
-	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(BridgeWsIp), Port: BridgeWsPort})
+	listen := net.JoinHostPort(ip, strconv.Itoa(port))
+	route, carrier, secure := k.logNames()
+	var l net.Listener
+	var err error
+	if pMux != nil && port == n.BridgePort {
+		l, err = pMux.register(k)
+	} else {
+		l, err = net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(ip), Port: port})
+	}
+	if err != nil {
+		slogx.Emit(context.Background(), log, &logevent.ListenFailed, "route", route, "listen", listen, "reason", logevent.NetReason(err), "err", err)
+		return nil, err
+	}
+	slogx.Emit(context.Background(), log, &logevent.Listening, "route", route, "listen", listen, "carrier", carrier, "tls", secure)
+	return l, nil
 }
 
-func GetBridgeWssListener() (net.Listener, error) {
-	logs.Info("server start, the bridge type is wss, the bridge port is %d, the bridge path is %s", BridgeWssPort, BridgePath)
-	if BridgeWssPort <= 0 || BridgeWssPort > 65535 {
-		return nil, fmt.Errorf("invalid wss bridge port %d", BridgeWssPort)
+// logNames returns the route, carrier and tls of kind k's log lines.
+func (k Kind) logNames() (route, carrier string, secure bool) {
+	switch k {
+	case KindBridgeTCP:
+		return "bridge", "tcp", false
+	case KindBridgeTLS:
+		return "bridge", "tls", true
+	case KindBridgeWS:
+		return "bridge", "ws", false
+	case KindBridgeWSS:
+		return "bridge", "wss", true
+	case KindMix:
+		return "bridge", "mix", true
+	case KindHTTP:
+		return "http", "tcp", false
+	case KindHTTPS:
+		return "https", "tls", true
+	case KindWeb:
+		if servercfg.Current().Web.OpenSSL {
+			return "web", "tls", true
+		}
+		return "web", "tcp", false
+	default:
+		return k.String(), "tcp", false
 	}
-	if pMux != nil && BridgeWssPort == BridgePort {
-		return pMux.GetClientWssListener(), nil
-	}
-	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(BridgeWssIp), Port: BridgeWssPort})
 }
 
-func GetHttpListener() (net.Listener, error) {
-	if pMux != nil && HttpPort == BridgePort {
-		logs.Info("start http listener, port is %d", BridgePort)
-		return pMux.GetHttpListener(), nil
-	}
-	logs.Info("start http listener, port is %d", HttpPort)
-	return getTcpListener(HttpIp, HttpPort)
-}
+func validPort(port int) bool { return port > 0 && port <= 65535 }
 
-func GetHttpsListener() (net.Listener, error) {
-	if pMux != nil && HttpsPort == BridgePort {
-		logs.Info("start https listener, port is %d", BridgePort)
-		return pMux.GetHttpsListener(), nil
-	}
-	logs.Info("start https listener, port is %d", HttpsPort)
-	return getTcpListener(HttpIp, HttpsPort)
-}
-
-func GetWebManagerListener() (net.Listener, error) {
-	if pMux != nil && WebPort == BridgePort {
-		logs.Info("Web management start, access port is %d", BridgePort)
-		return pMux.GetManagerListener(), nil
-	}
-	logs.Info("web management start, access port is %d", WebPort)
-	return getTcpListener(WebIp, WebPort)
-}
-
-func getTcpListener(ip string, port int) (net.Listener, error) {
-	if port <= 0 || port > 65535 {
-		logs.Error("invalid tcp port %d", port)
-		os.Exit(0)
-	}
-	if ip == "" {
-		ip = "0.0.0.0"
-	}
-	return net.ListenTCP("tcp", &net.TCPAddr{IP: net.ParseIP(ip), Port: port})
-}
+var log = slogx.Module("server")

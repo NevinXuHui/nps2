@@ -6,29 +6,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/djylb/nps/lib/model"
+
 	"github.com/djylb/nps/lib/crypt"
 )
 
 func newTestDb(t *testing.T) *DbUtils {
 	t.Helper()
-	resetTaskPasswords()
-	t.Cleanup(resetTaskPasswords)
 	dir := t.TempDir()
-	return &DbUtils{JsonDb: &JsonDb{TaskFilePath: filepath.Join(dir, "tasks.json")}}
+	db := &DbUtils{JsonDb: NewJsonDb(dir)}
+	db.JsonDb.TaskFilePath = filepath.Join(dir, "tasks.json")
+	return db
 }
 
-func passwordOwner(pwd string) (int, bool) {
-	return TaskPasswordIndex.Get(crypt.Md5(pwd))
+func passwordOwner(db *DbUtils, pwd string) (int, bool) {
+	return db.JsonDb.taskPasswords.lookup(crypt.SecretIndex(pwd))
 }
 
 func TestTaskPasswordConflicts(t *testing.T) {
 	db := newTestDb(t)
 
-	if err := db.NewTask(&Tunnel{Id: 1, Mode: "secret", Password: "shared"}); err != nil {
+	if err := db.NewTask(&model.Tunnel{Id: 1, Mode: "secret", Password: "shared"}); err != nil {
 		t.Fatalf("NewTask(1): %v", err)
 	}
 
-	web := &Tunnel{Id: 2, Mode: "p2p", Password: "shared"}
+	web := &model.Tunnel{Id: 2, Mode: "secret", Password: "shared"}
 	if err := db.NewTask(web); err == nil {
 		t.Fatalf("explicit duplicate password from the web must be rejected")
 	}
@@ -36,33 +38,33 @@ func TestTaskPasswordConflicts(t *testing.T) {
 		t.Fatalf("rejected password must not be replaced, got %q", web.Password)
 	}
 
-	client := &Tunnel{Id: 3, Mode: "secret", Password: "shared", NoStore: true}
+	client := &model.Tunnel{Id: 3, Mode: "secret", Password: "shared", NoStore: true}
 	if err := db.NewTask(client); err != nil {
 		t.Fatalf("client task must not fail on a duplicate password: %v", err)
 	}
 	if client.Password == "shared" {
 		t.Fatalf("client task password must be replaced on conflict")
 	}
-	if id, ok := passwordOwner(client.Password); !ok || id != 3 {
+	if id, ok := passwordOwner(db, client.Password); !ok || id != 3 {
 		t.Fatalf("replacement password not claimed: %d %v", id, ok)
 	}
 
-	generated := &Tunnel{Id: 4, Mode: "secret"}
+	generated := &model.Tunnel{Id: 4, Mode: "secret"}
 	if err := db.NewTask(generated); err != nil {
 		t.Fatalf("NewTask(generated): %v", err)
 	}
-	if id, ok := passwordOwner(generated.Password); generated.Password == "" || !ok || id != 4 {
+	if id, ok := passwordOwner(db, generated.Password); generated.Password == "" || !ok || id != 4 {
 		t.Fatalf("generated password not claimed: %q %d %v", generated.Password, id, ok)
 	}
 }
 
 func TestUpdateTaskInPlaceReleasesOldPassword(t *testing.T) {
 	db := newTestDb(t)
-	task := &Tunnel{Id: 1, Mode: "secret", Password: "old"}
+	task := &model.Tunnel{Id: 1, Mode: "secret", Password: "old"}
 	if err := db.NewTask(task); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.NewTask(&Tunnel{Id: 2, Mode: "secret", Password: "taken"}); err != nil {
+	if err := db.NewTask(&model.Tunnel{Id: 2, Mode: "secret", Password: "taken"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,10 +73,10 @@ func TestUpdateTaskInPlaceReleasesOldPassword(t *testing.T) {
 	if err := db.UpdateTask(task); err != nil {
 		t.Fatalf("UpdateTask: %v", err)
 	}
-	if _, ok := passwordOwner("old"); ok {
+	if _, ok := passwordOwner(db, "old"); ok {
 		t.Fatalf("old password still claimed after in-place update")
 	}
-	if id, ok := passwordOwner("new"); !ok || id != 1 {
+	if id, ok := passwordOwner(db, "new"); !ok || id != 1 {
 		t.Fatalf("new password not claimed: %d %v", id, ok)
 	}
 
@@ -84,28 +86,28 @@ func TestUpdateTaskInPlaceReleasesOldPassword(t *testing.T) {
 	if err := db.UpdateTask(edited); err == nil {
 		t.Fatalf("conflicting update must be rejected")
 	}
-	if v, _ := db.JsonDb.Tasks.Load(1); v.(*Tunnel) != task || task.Password != "new" {
+	if v, _ := db.JsonDb.Tasks.Load(1); v.(*model.Tunnel) != task || task.Password != "new" {
 		t.Fatalf("stored task changed by a rejected update")
 	}
-	if id, ok := passwordOwner("new"); !ok || id != 1 {
+	if id, ok := passwordOwner(db, "new"); !ok || id != 1 {
 		t.Fatalf("password claim lost after rejected update: %d %v", id, ok)
 	}
 
 	if err := db.DelTask(1); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := passwordOwner("new"); ok {
+	if _, ok := passwordOwner(db, "new"); ok {
 		t.Fatalf("password still claimed after DelTask")
 	}
 }
 
 func TestLoadedDuplicatePasswordStaysEditable(t *testing.T) {
 	db := newTestDb(t)
-	first := &Tunnel{Id: 1, Mode: "secret", Password: "dup"}
-	second := &Tunnel{Id: 2, Mode: "secret", Password: "dup"}
+	first := &model.Tunnel{Id: 1, Mode: "secret", Password: "dup"}
+	second := &model.Tunnel{Id: 2, Mode: "secret", Password: "dup"}
 	// Same path as LoadTaskFromJsonFile.
-	for _, task := range []*Tunnel{first, second} {
-		_ = reserveTaskPassword(task, false)
+	for _, task := range []*model.Tunnel{first, second} {
+		_ = db.JsonDb.taskPasswords.reserve(task, false)
 		db.JsonDb.Tasks.Store(task.Id, task)
 	}
 	if first.Password != "dup" || second.Password == "dup" {
@@ -118,7 +120,7 @@ func TestLoadedDuplicatePasswordStaysEditable(t *testing.T) {
 }
 
 func TestTunnelCloneCopiesAllFields(t *testing.T) {
-	src := &Tunnel{}
+	src := &model.Tunnel{}
 	v := reflect.ValueOf(src).Elem()
 	fill(t, v)
 	src.Flow.ExportFlow, src.Flow.InletFlow, src.Flow.FlowLimit, src.Flow.TimeLimit = 1, 2, 3, time.Unix(4, 0)
@@ -132,13 +134,6 @@ func TestTunnelCloneCopiesAllFields(t *testing.T) {
 			continue
 		}
 		got := reflect.ValueOf(c).Elem().Field(i).Interface()
-		if f.Name == "Health" {
-			got = healthFields(c)
-			if !reflect.DeepEqual(got, healthFields(src)) {
-				t.Fatalf("Clone lost health fields")
-			}
-			continue
-		}
 		if f.Name == "Flow" {
 			if c.Flow.ExportFlow != src.Flow.ExportFlow || c.Flow.InletFlow != src.Flow.InletFlow ||
 				c.Flow.FlowLimit != src.Flow.FlowLimit || !c.Flow.TimeLimit.Equal(src.Flow.TimeLimit) {
@@ -150,19 +145,6 @@ func TestTunnelCloneCopiesAllFields(t *testing.T) {
 			t.Fatalf("Clone did not copy field %s", f.Name)
 		}
 	}
-}
-
-type healthSnapshot struct {
-	Timeout, MaxFail, Interval int
-	Next                       time.Time
-	Map                        map[string]int
-	URL                        string
-	Removed                    []string
-	Type, Target               string
-}
-
-func healthFields(t *Tunnel) healthSnapshot {
-	return healthSnapshot{t.HealthCheckTimeout, t.HealthMaxFail, t.HealthCheckInterval, t.HealthNextTime, t.HealthMap, t.HttpHealthUrl, t.HealthRemoveArr, t.HealthCheckType, t.HealthCheckTarget}
 }
 
 // fill sets every exported field of v to a non-zero value.
@@ -181,7 +163,7 @@ func fill(t *testing.T, v reflect.Value) {
 			f.SetBool(true)
 		case reflect.String:
 			f.SetString(sf.Name)
-		case reflect.Ptr:
+		case reflect.Pointer:
 			f.Set(reflect.New(f.Type().Elem()))
 		case reflect.Map:
 			f.Set(reflect.MakeMap(f.Type()))
@@ -189,7 +171,7 @@ func fill(t *testing.T, v reflect.Value) {
 		case reflect.Slice:
 			f.Set(reflect.Append(reflect.MakeSlice(f.Type(), 0, 1), reflect.ValueOf("x")))
 		case reflect.Struct:
-			if sf.Type == reflect.TypeOf(time.Time{}) {
+			if sf.Type == reflect.TypeFor[time.Time]() {
 				f.Set(reflect.ValueOf(time.Unix(int64(i+1), 0)))
 			} else if sf.Anonymous && sf.Name == "Health" {
 				fill(t, f)
@@ -205,8 +187,8 @@ func TestNewTaskAndHostKeepLimits(t *testing.T) {
 	db.JsonDb.HostFilePath = filepath.Join(t.TempDir(), "hosts.json")
 	expire := time.Now().Add(time.Hour).Truncate(time.Second)
 
-	reqFlow := &Flow{FlowLimit: 100, TimeLimit: expire, InletFlow: 7, ExportFlow: 9}
-	task := &Tunnel{Id: 1, Mode: "tcp", Port: 1, Flow: reqFlow}
+	reqFlow := &model.Flow{FlowLimit: 100, TimeLimit: expire, InletFlow: 7, ExportFlow: 9}
+	task := &model.Tunnel{Id: 1, Mode: "tcp", Port: 1, Flow: reqFlow}
 	if err := db.NewTask(task); err != nil {
 		t.Fatalf("NewTask: %v", err)
 	}
@@ -217,16 +199,15 @@ func TestNewTaskAndHostKeepLimits(t *testing.T) {
 		t.Fatalf("task flow = %+v", task.Flow)
 	}
 
-	host := &Host{Id: 1, Host: "a.example", Client: &Client{Id: 1}, Flow: &Flow{FlowLimit: 200, TimeLimit: expire}}
+	host := &model.Host{Id: 1, Host: "a.example", Client: &model.Client{Id: 1}, Flow: &model.Flow{FlowLimit: 200, TimeLimit: expire}}
 	if err := db.NewHost(host); err != nil {
 		t.Fatalf("NewHost: %v", err)
 	}
-	t.Cleanup(func() { HostIndex.Remove(host.Host, host.Id) })
 	if host.Flow.FlowLimit != 200 || !host.Flow.TimeLimit.Equal(expire) {
 		t.Fatalf("host flow = %+v", host.Flow)
 	}
 
-	bare := &Tunnel{Id: 2, Mode: "tcp", Port: 2}
+	bare := &model.Tunnel{Id: 2, Mode: "tcp", Port: 2}
 	if err := db.NewTask(bare); err != nil {
 		t.Fatalf("NewTask(bare): %v", err)
 	}

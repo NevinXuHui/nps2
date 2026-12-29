@@ -2,14 +2,15 @@ package api
 
 import (
 	"errors"
-	"github.com/djylb/nps/lib/file"
+	"fmt"
+	"time"
 
+	"github.com/djylb/nps/lib/servercfg"
 	webservice "github.com/djylb/nps/web/service"
 )
 
 func (a *App) SaveGlobal(c Context) {
-	if err := a.Services.Globals.Save(webservice.SaveGlobalInput{
-		ExpectedRevision: requestExpectedRevision(c),
+	if err := a.Services.Globals.Save(webservice.SaveGlobalInput{ExpectedRevision: requestExpectedRevision(c),
 		Access: webservice.AccessListInput{
 			Priority: requestIntValue(c, "globalIpListPriority"),
 			Black:    requestString(c, "globalBlackIpList"),
@@ -18,23 +19,44 @@ func (a *App) SaveGlobal(c Context) {
 		RateLimit: requestIntValue(c, "globalRateLimit"),
 		MaxConn:   requestIntValue(c, "globalMaxConn"),
 	}); err != nil {
-		if file.ClusterEnabled() {
+		if a.Services.Backend.ClusterEnabled() {
 			respondClusterMutationError(c, err)
 			return
 		}
 		ajax(c, err.Error(), 0)
 		return
 	}
-	a.Emit(c, Event{
-		Name:     "global.updated",
-		Resource: "global",
-		Action:   "save",
-	})
 	ajax(c, "save success", 1)
 }
 
+// ExportConfig sends the stored configuration, secrets included, as a file.
+func (a *App) ExportConfig(c Context) {
+	data, err := a.Services.Config.Export()
+	if err != nil {
+		c.RespondString(500, "export failed")
+		return
+	}
+	c.SetResponseHeader("Content-Disposition", `attachment; filename="nps-config-`+time.Now().Format("20060102-150405")+`.json"`)
+	c.SetResponseHeader("Cache-Control", "no-store")
+	c.RespondData(200, "application/json", data)
+}
+
+// ImportConfig adds the entries of an exported file, taken from the form field
+// "data" verbatim.
+func (a *App) ImportConfig(c Context) {
+	result, err := a.Services.Config.Import(webservice.ImportConfigInput{
+		Data:                  []byte(c.String("data")),
+		ReservedAdminUsername: a.currentConfig().Web.Username,
+	})
+	if err != nil {
+		ajax(c, err.Error(), 0)
+		return
+	}
+	ajax(c, fmt.Sprintf("imported %d clients, %d tunnels, %d hosts", result.Clients, result.Tunnels, result.Hosts), 1)
+}
+
 func (a *App) UpdateGeoData(c Context) {
-	if _, err := a.system().UpdateGeoData(); err != nil {
+	if _, err := a.system().UpdateGeoData(requestString(c, "name")); err != nil {
 		if errors.Is(err, webservice.ErrGeoDataUpdateRunning) {
 			ajax(c, "geodata update is already running", 0)
 			return
@@ -43,6 +65,24 @@ func (a *App) UpdateGeoData(c Context) {
 		return
 	}
 	ajax(c, "geodata updated", 1)
+}
+
+// ReloadConfigResponse is the answer of ReloadConfig: status 1 when the new
+// settings are current, msg sums the report up.
+type ReloadConfigResponse struct {
+	Status int              `json:"status"`
+	Msg    string           `json:"msg"`
+	Report servercfg.Report `json:"report"`
+}
+
+// ReloadConfig reloads the config file into the running server.
+func (a *App) ReloadConfig(c Context) {
+	r := a.system().ReloadConfig()
+	status := 0
+	if r.OK() {
+		status = 1
+	}
+	c.RespondJSON(200, ReloadConfigResponse{Status: status, Msg: r.String(), Report: r})
 }
 
 func (a *App) BanList(c Context) {
@@ -60,12 +100,6 @@ func (a *App) Unban(c Context) {
 		return
 	}
 	if a.Services.Globals.Unban(key) {
-		a.Emit(c, Event{
-			Name:     "login_ban.removed",
-			Resource: "login_ban",
-			Action:   "remove",
-			Fields:   map[string]interface{}{"key": key},
-		})
 		ajax(c, "unban success", 1)
 		return
 	}
@@ -74,20 +108,18 @@ func (a *App) Unban(c Context) {
 
 func (a *App) UnbanAll(c Context) {
 	a.Services.Globals.UnbanAll()
-	a.Emit(c, Event{
-		Name:     "login_ban.cleared",
-		Resource: "login_ban",
-		Action:   "clear_all",
-	})
 	ajax(c, "all records cleared", 1)
 }
 
 func (a *App) BanClean(c Context) {
 	a.Services.Globals.CleanBans()
-	a.Emit(c, Event{
-		Name:     "login_ban.cleaned",
-		Resource: "login_ban",
-		Action:   "clean",
-	})
 	ajax(c, "operation success", 1)
+}
+
+// actorName names the user of a request for the log.
+func actorName(c Context) string {
+	if actor := c.Actor(); actor != nil {
+		return actor.Username
+	}
+	return ""
 }

@@ -4,19 +4,18 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/djylb/netx"
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/internal/coreproto/coreapi"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/netaddr"
 	"golang.org/x/net/webdav"
 )
 
@@ -28,6 +27,7 @@ type FileServerManager struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	mu      sync.Mutex
+	unwatch func() bool // stops closing when the parent context ends; under mu
 	wg      sync.WaitGroup
 	servers map[string]*fileServer
 }
@@ -44,29 +44,29 @@ func NewFileServerManager(parentCtx context.Context) *FileServerManager {
 		cancel:  cancel,
 		servers: make(map[string]*fileServer),
 	}
-	go func() {
-		<-parentCtx.Done()
-		fsm.CloseAll()
-	}()
+	// mu holds back a CloseAll of a parent that has ended already until
+	// unwatch is set.
+	fsm.mu.Lock()
+	fsm.unwatch = context.AfterFunc(parentCtx, fsm.CloseAll)
+	fsm.mu.Unlock()
 	return fsm
 }
 
-func (fsm *FileServerManager) StartFileServer(t *file.Tunnel, vkey string) {
+func (fsm *FileServerManager) StartFileServer(t *model.Tunnel) {
 	if fsm.ctx.Err() != nil {
-		logs.Warn("file server manager already closed, skip StartFileServer")
+		log.Debug("file server not started", "reason", "closed")
 		return
 	}
-	addr := net.JoinHostPort(t.ServerIp, strconv.Itoa(t.Port))
-	vl := conn.NewVirtualListener(conn.ParseAddr(addr))
+	vl := conn.NewVirtualListener(netx.HostAddr(t.ServerIp, uint16(t.Port)))
 	if t.MultiAccount == nil {
-		t.MultiAccount = new(file.MultiAccount)
+		t.MultiAccount = new(model.MultiAccount)
 	}
-	ports := common.GetPorts(t.Ports)
+	ports := netaddr.GetPorts(t.Ports)
 	if len(ports) == 0 {
 		ports = append(ports, 0)
 	}
 	t.Port = ports[0]
-	key := crypt.GenerateUUID(vkey, t.Mode, t.ServerIp, strconv.Itoa(t.Port), t.LocalPath, t.StripPre, strconv.FormatBool(t.ReadOnly), t.MultiAccount.Content)
+	key := t.ServiceName
 	registered := false
 	defer func() {
 		if !registered {
@@ -92,16 +92,11 @@ func (fsm *FileServerManager) StartFileServer(t *file.Tunnel, vkey string) {
 		accounts[t.Client.Cnf.U] = t.Client.Cnf.P
 	}
 	if t.MultiAccount != nil {
-		for user, pass := range t.MultiAccount.AccountMap {
-			accounts[user] = pass
-		}
+		maps.Copy(accounts, t.MultiAccount.AccountMap)
 	}
 	if t.UserAuth != nil {
-		for user, pass := range t.UserAuth.AccountMap {
-			accounts[user] = pass
-		}
+		maps.Copy(accounts, t.UserAuth.AccountMap)
 	}
-	//logs.Error("%v", accounts)
 	if len(accounts) > 0 {
 		handler = basicAuth(accounts, "WebDAV", handler)
 	}
@@ -112,40 +107,45 @@ func (fsm *FileServerManager) StartFileServer(t *file.Tunnel, vkey string) {
 		BaseContext: func(_ net.Listener) context.Context { return fsm.ctx },
 		Handler:     handler,
 	}
-	logs.Info("start WebDAV server, local path %s, strip prefix %s, remote port %s", t.LocalPath, t.StripPre, t.Ports)
+	log.Info("webdav server started", "file", t.LocalPath, "strip_prefix", t.StripPre, "ports", t.Ports)
 	fsm.mu.Lock()
 	if fsm.servers == nil {
 		fsm.mu.Unlock()
-		logs.Warn("file server manager already closed, skip StartFileServer")
+		log.Debug("file server not started", "reason", "closed")
 		return
 	}
-	fsm.servers[key.String()] = &fileServer{
+	fsm.servers[key] = &fileServer{
 		srv:      srv,
 		listener: vl,
 	}
 	fsm.mu.Unlock()
 	registered = true
 
-	fsm.wg.Add(1)
-	go func() {
-		defer fsm.wg.Done()
+	fsm.wg.Go(func() {
 		if err := srv.Serve(vl); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logs.Error("WebDAV Serve error: %v", err)
+			log.Error("webdav server failed", "err", err)
 		}
-	}()
+	})
 }
 
-func (fsm *FileServerManager) GetListenerByKey(key string) (*netx.ChanListener, bool) {
+// Services are the file servers running, as virtual services (§8): a file
+// tunnel is a virtual listener named by its key.
+func (fsm *FileServerManager) Services() []coreapi.LocalService {
 	fsm.mu.Lock()
 	defer fsm.mu.Unlock()
-	entry, ok := fsm.servers[key]
-	if !ok {
-		return nil, false
+	list := make([]coreapi.LocalService, 0, len(fsm.servers))
+	for key, e := range fsm.servers {
+		l := e.listener
+		list = append(list, coreapi.LocalService{Kind: coreapi.ServiceKindFile, Name: key,
+			Serve: func(_ context.Context, c net.Conn) { conn.ServeVirtual(l, c) }})
 	}
-	return entry.listener, true
+	return list
 }
 
 func (fsm *FileServerManager) CloseAll() {
+	fsm.mu.Lock()
+	fsm.unwatch()
+	fsm.mu.Unlock()
 	fsm.cancel()
 	fsm.mu.Lock()
 	entries := fsm.servers
@@ -154,7 +154,7 @@ func (fsm *FileServerManager) CloseAll() {
 	for key, e := range entries {
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := e.srv.Shutdown(ctx2); err != nil {
-			logs.Error("FileServer Shutdown error [%s]: %v", key, err)
+			log.Warn("file server shutdown failed", "name", key, "err", err)
 		}
 		cancel2()
 		_ = e.listener.Close()

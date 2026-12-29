@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 )
@@ -84,8 +86,7 @@ web_password=web-pass
 rate_limit=1024
 flow_limit=2048
 max_conn=12
-disconnect_timeout=30
-tls_enable=true`
+disconnect_timeout=30`
 
 	c := dealCommon(s)
 	if c.Server != "127.0.0.1:8284" || c.Tp != "kcp" || c.VKey != "123" {
@@ -106,8 +107,15 @@ tls_enable=true`
 	if c.Client.RateLimit != 1024 || c.Client.Flow.FlowLimit != 2048 || c.Client.MaxConn != 12 {
 		t.Fatalf("limit fields parse failed: %+v", c.Client)
 	}
-	if c.DisconnectTime != 30 || !c.TlsEnable {
-		t.Fatalf("disconnect or tls parse failed: %+v", c)
+}
+
+func TestDealCommon_BoolCase(t *testing.T) {
+	c := dealCommon("vkey=abc\nauto_reconnection=True\ncompress=TRUE\ndisconnect_timeout=5")
+	if !c.AutoReconnection || !c.Client.Cnf.Compress {
+		t.Fatalf("True/TRUE not read as true: auto_reconnection=%v compress=%v", c.AutoReconnection, c.Client.Cnf.Compress)
+	}
+	if d := dealCommon("vkey=abc\nauto_reconnection=nope"); d.AutoReconnection {
+		t.Fatal("an invalid boolean must read as false")
 	}
 }
 
@@ -125,7 +133,7 @@ func TestDealCommon_Defaults(t *testing.T) {
 }
 
 func TestDealHost_HeaderAndResponseMapping(t *testing.T) {
-	h := dealHost(`host=example.com
+	h, _ := dealHost(`host=example.com
 target_addr=127.0.0.1:8080,127.0.0.1:8081
 proxy_protocol=2
 auto_cors=true
@@ -153,7 +161,7 @@ response_Cache-Control=no-cache`)
 }
 
 func TestDealTunnel_ParseFlagsAndRules(t *testing.T) {
-	tnl := dealTunnel(`server_port=10080
+	tnl, _ := dealTunnel(`server_port=10080
 server_ip=0.0.0.0
 mode=http
 target_addr=127.0.0.1:80,127.0.0.1:8080
@@ -199,22 +207,21 @@ func TestDealMultiUser_IgnoreInvalidAndComments(t *testing.T) {
 }
 
 func TestDelLocalService_ParseAllFields(t *testing.T) {
-	local := delLocalService(`local_port=9000
+	local, _ := delLocalService("secret", false, `local_port=9000
 local_type=tcp
+conn_mode=relay
 local_ip=127.0.0.1
 password=secret
 target_addr=10.0.0.1:22
-target_type=tcp
-local_proxy=true
-fallback_secret=true`)
+local_proxy=true`)
 
 	if local.Port != 9000 || local.Type != "tcp" || local.Ip != "127.0.0.1" {
 		t.Fatalf("basic local fields parse failed: %+v", local)
 	}
-	if local.Password != "secret" || local.Target != "10.0.0.1:22" || local.TargetType != "tcp" {
+	if local.Password != "secret" || local.Target != "10.0.0.1:22" || local.ConnMode != ConnRelay {
 		t.Fatalf("target/auth parse failed: %+v", local)
 	}
-	if !local.LocalProxy || !local.Fallback {
+	if !local.LocalProxy {
 		t.Fatalf("boolean flags parse failed: %+v", local)
 	}
 }
@@ -267,7 +274,7 @@ func TestParseConfig_SectionTypeByKey(t *testing.T) {
 	if c.CommonConfig == nil || len(c.LocalServer) != 2 || len(c.Hosts) != 0 || len(c.Tasks) != 0 {
 		t.Fatalf("unexpected result: %+v %+v %+v", c.LocalServer, c.Hosts, c.Tasks)
 	}
-	if c.LocalServer[0].Type != "secret" || c.LocalServer[1].Type != "p2p" {
+	if c.LocalServer[0].Type != LocalTCPUDP || c.LocalServer[0].ConnMode != ConnRelay || c.LocalServer[1].Type != LocalTCPUDP || c.LocalServer[1].ConnMode != ConnAuto {
 		t.Fatalf("unexpected local types: %+v %+v", c.LocalServer[0], c.LocalServer[1])
 	}
 }
@@ -275,5 +282,50 @@ func TestParseConfig_SectionTypeByKey(t *testing.T) {
 func TestParseConfig_MissingCommon(t *testing.T) {
 	if _, err := parseConfig("[tcp]\r\nmode=tcp\r\n"); err == nil {
 		t.Fatal("expected error for missing [common]")
+	}
+}
+
+func TestUnreadableMultiAccountIsAnError(t *testing.T) {
+	text := "[common]\nserver_addr=a:1\nvkey=k\n[web]\nhost=x.test\nmulti_account=" + t.TempDir() + "\n"
+	if _, err := Parse(text); err == nil {
+		t.Fatal("a directory as multi_account was accepted")
+	}
+}
+
+func TestParseUntrustedReadsNoFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts")
+	if err := os.WriteFile(path, []byte("u=p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	common := "[common]\nserver_addr=a:1\nvkey=k\n"
+	for _, text := range []string{
+		common + "[t]\nmode=tcp\rmulti_account=" + path + "\n",
+		common + "[h]\nhost=x.test\r\nmulti_account=" + path + "\n",
+		common + "[h]\nhost=x.test\nkey_file=" + path + "\n",
+		common + "[t]\nserver_port=1\rmode=FILE\n",
+		common + "[t]\nmode=tcp\ntarget_addr={{.HOME}}\n",
+	} {
+		if c, err := ParseUntrusted(text); err == nil {
+			t.Errorf("accepted %q: %+v", text, c)
+		}
+	}
+	c, err := ParseUntrusted(common + "[t]\nmode=tcp\nserver_port=1\ntarget_addr=1.1.1.1:1\n")
+	if err != nil || len(c.Tasks) != 1 {
+		t.Fatalf("%v, %+v", err, c)
+	}
+}
+
+func TestOldHealthSectionIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "npc.conf")
+	content := "[common]\nserver_addr=1.2.3.4:8024\nvkey=k\n[health_check_test1]\nhealth_check_timeout=1\nhealth_check_target=a:1,b:2\n[health_named]\nmode=tcp\nserver_port=9\ntarget_addr=a:1\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Tasks) != 1 || c.Tasks[0].Remark != "health_named" {
+		t.Fatalf("tasks: %d", len(c.Tasks))
 	}
 }

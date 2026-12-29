@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"html/template"
+	"maps"
 
 	"github.com/djylb/nps/lib/crypt"
 	"github.com/djylb/nps/web/framework"
@@ -106,24 +107,23 @@ func (a *App) buildLoginPage(c Context, spec PageSpec) (*ui.Page, error) {
 		data["pow_enable"] = cfg.Security.ForcePoW
 		data["login_delay"] = a.loginPolicy().Settings().LoginDelayMillis()
 		data["register_allow"] = cfg.Feature.AllowUserRegister
-		data["public_key"], _ = crypt.GetRSAPublicKeyPEM()
+		data["setup_required"] = webservice.AdminSetupRequired(cfg)
+		data["public_key"], _ = a.Identity.RSAPublicKeyPEM()
 		return newStandaloneSpecPage(spec, data), nil
 	case "register":
 		nonce := crypt.GetRandomString(16)
 		setSession(c, "login_nonce", nonce)
 		data["login_nonce"] = nonce
-		data["public_key"], _ = crypt.GetRSAPublicKeyPEM()
+		data["public_key"], _ = a.Identity.RSAPublicKeyPEM()
 		return newStandaloneSpecPage(spec, data), nil
 	default:
 		return nil, errPageNotFound
 	}
 }
 
-func toPageData(data map[string]interface{}) map[string]interface{} {
-	pageData := make(map[string]interface{}, len(data))
-	for key, value := range data {
-		pageData[key] = value
-	}
+func toPageData(data map[string]any) map[string]any {
+	pageData := make(map[string]any, len(data))
+	maps.Copy(pageData, data)
 	return pageData
 }
 
@@ -136,4 +136,40 @@ func pageBuildParams(c Context, spec PageSpec) map[string]string {
 		params[param.Name] = requestEscapedString(c, param.Name)
 	}
 	return params
+}
+
+func (a *App) ManagementShell(c Context) {
+	cfg := a.currentConfig()
+	assets := a.managementShellAssets(cfg)
+	metadata := a.managementShellMetadata(cfg)
+	html, err := ui.RenderManagementShellWithAssets(a.bootstrapPayloadWithShellAssets(c, assets), metadata, assets)
+	if err != nil {
+		respondEmpty(c, 500)
+		return
+	}
+	c.RespondData(200, "text/html; charset=utf-8", []byte(html))
+}
+
+type PageModelResponse struct {
+	Controller string         `json:"controller"`
+	Action     string         `json:"action"`
+	TplName    string         `json:"tpl_name"`
+	Layout     string         `json:"layout,omitempty"`
+	Data       map[string]any `json:"data"`
+	Page       PageEntry      `json:"page"`
+}
+
+func newPageModelResponse(baseURL string, spec PageSpec, page *ui.Page) *PageModelResponse {
+	model := ui.PageModel(page)
+	if model == nil {
+		return nil
+	}
+	return &PageModelResponse{
+		Controller: model.Controller,
+		Action:     model.Action,
+		TplName:    model.TplName,
+		Layout:     model.Layout,
+		Data:       model.Data,
+		Page:       pageEntryFromSpec(baseURL, spec),
+	}
 }

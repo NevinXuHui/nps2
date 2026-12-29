@@ -3,12 +3,14 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/djylb/nps/lib/model"
+
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/servercfg"
 )
 
@@ -66,13 +68,17 @@ func (s DefaultAuthService) Authenticate(input AuthenticateInput) (*SessionIdent
 	if identity, ok := authenticateAdmin(username, input.Password, input.TOTP, cfg); ok {
 		return s.normalizeIdentity(identity), nil
 	}
+	if AdminSetupRequired(cfg) && (username == "" || username == strings.TrimSpace(cfg.Web.Username)) {
+		return nil, ErrAdminSetupRequired
+	}
 	if !cfg.Feature.AllowUserLogin || username == "" || input.Password == "" {
 		return nil, ErrInvalidCredentials
 	}
 
 	var matchedClientIDs []int
 	loginMode := "password"
-	s.repo().RangeClients(func(client *file.Client) bool {
+	verifyTOTP := totpVerifier()
+	s.Backend.Repository.RangeClients(func(client *model.Client) bool {
 		if !client.Status || client.NoDisplay {
 			return true
 		}
@@ -84,7 +90,7 @@ func (s DefaultAuthService) Authenticate(input AuthenticateInput) (*SessionIdent
 				loginMode = "verify_key"
 			}
 		case client.WebUserName == username:
-			if clientCredentialsMatch(client, input.Password, input.TOTP) {
+			if clientCredentialsMatch(client, input.Password, input.TOTP, verifyTOTP) {
 				matchedClientIDs = appendUniqueClientID(matchedClientIDs, client.Id)
 			}
 		}
@@ -124,15 +130,15 @@ func (s DefaultAuthService) RegisterUser(input RegisterUserInput) (*RegisterUser
 		return nil, ErrReservedUsername
 	}
 
-	client := &file.Client{
-		Id:          s.repo().NextClientID(),
+	client := &model.Client{
+		Id:          s.Backend.Repository.NextClientID(),
 		Status:      true,
-		Cnf:         &file.Config{},
+		Cnf:         &model.Config{},
 		WebUserName: username,
 		WebPassword: password,
-		Flow:        &file.Flow{},
+		Flow:        &model.Flow{},
 	}
-	if err := s.repo().CreateClient(client); err != nil {
+	if err := s.Backend.Repository.CreateClient(client); err != nil {
 		return nil, err
 	}
 	return &RegisterUserResult{
@@ -177,7 +183,21 @@ func ParseSessionIdentityWithResolver(raw string, resolver PermissionResolver) (
 	return NormalizeSessionIdentityWithResolver(&identity, resolver), nil
 }
 
+// AdminSetupRequired reports whether web_require_password blocks the admin
+// login: the switch is on and the username is empty, or neither a password
+// nor a TOTP secret is set.
+func AdminSetupRequired(cfg *servercfg.Snapshot) bool {
+	if cfg == nil || !cfg.Web.RequirePassword {
+		return false
+	}
+	return strings.TrimSpace(cfg.Web.Username) == "" ||
+		(cfg.Web.Password == "" && strings.TrimSpace(cfg.Web.TOTPSecret) == "")
+}
+
 func authenticateAdmin(username, password, totp string, cfg *servercfg.Snapshot) (*SessionIdentity, bool) {
+	if AdminSetupRequired(cfg) {
+		return nil, false
+	}
 	if identity, ok := AutoAdminIdentity(cfg); ok && strings.TrimSpace(username) == "" && password == "" && strings.TrimSpace(totp) == "" {
 		return identity, true
 	}
@@ -195,24 +215,25 @@ func adminCredentialsMatch(password, totp string, cfg *servercfg.Snapshot) bool 
 		return false
 	}
 	totpSecret := strings.TrimSpace(cfg.Web.TOTPSecret)
-	expectedPassword := cfg.Web.Password
-	if totpSecret != "" {
-		valid := false
-		if totp != "" {
-			valid, _ = crypt.ValidateTOTPCode(totpSecret, totp)
-		} else {
-			passwordLength := len(password)
-			if passwordLength >= crypt.TotpLen {
-				code := password[passwordLength-crypt.TotpLen:]
-				password = password[:passwordLength-crypt.TotpLen]
-				valid, _ = crypt.ValidateTOTPCode(totpSecret, code)
-			}
-		}
-		if !valid {
-			return false
-		}
+	if totpSecret == "" {
+		return password == cfg.Web.Password
 	}
-	return password == expectedPassword
+	password, totp = splitTOTP(password, totp)
+	// The password is checked first, so that a wrong one does not use up
+	// the code.
+	return password == cfg.Web.Password && crypt.VerifyTOTP(totpSecret, totp)
+}
+
+// splitTOTP returns the password and the TOTP code of a login: the code
+// given on its own, or else the last TotpLen characters of the password.
+func splitTOTP(password, totp string) (string, string) {
+	if totp != "" {
+		return password, totp
+	}
+	if n := len(password); n >= crypt.TotpLen {
+		return password[:n-crypt.TotpLen], password[n-crypt.TotpLen:]
+	}
+	return password, ""
 }
 
 func AutoAdminIdentity(cfg *servercfg.Snapshot) (*SessionIdentity, bool) {
@@ -226,7 +247,7 @@ func adminAutoLoginEnabled(cfg *servercfg.Snapshot) bool {
 	if cfg == nil {
 		return false
 	}
-	return strings.TrimSpace(cfg.Web.Username) == "" &&
+	return !AdminSetupRequired(cfg) && strings.TrimSpace(cfg.Web.Username) == "" &&
 		cfg.Web.Password == "" &&
 		strings.TrimSpace(cfg.Web.TOTPSecret) == ""
 }
@@ -251,38 +272,43 @@ func newAdminIdentity(cfg *servercfg.Snapshot, loginMode string) *SessionIdentit
 	}
 }
 
-func clientCredentialsMatch(client *file.Client, password, totp string) bool {
+// totpVerifier returns a crypt.VerifyTOTP for one login, which may check a
+// code against several clients that share a secret: a code it accepted
+// once stays accepted for the same secret.
+func totpVerifier() func(secret, code string) bool {
+	accepted := make(map[string]string)
+	return func(secret, code string) bool {
+		if c, ok := accepted[secret]; ok {
+			return c == code
+		}
+		if !crypt.VerifyTOTP(secret, code) {
+			return false
+		}
+		accepted[secret] = code
+		return true
+	}
+}
+
+func clientCredentialsMatch(client *model.Client, password, totp string, verifyTOTP func(secret, code string) bool) bool {
 	if client == nil {
 		return false
 	}
-	passwordInput := password
-	valid := true
-	if client.WebTotpSecret != "" {
-		valid = false
-		if totp != "" {
-			valid, _ = crypt.ValidateTOTPCode(client.WebTotpSecret, totp)
-		} else {
-			passwordLength := len(password)
-			if passwordLength >= crypt.TotpLen {
-				passwordInput = password[:passwordLength-crypt.TotpLen]
-				code := password[passwordLength-crypt.TotpLen:]
-				valid, _ = crypt.ValidateTOTPCode(client.WebTotpSecret, code)
-			}
+	if client.WebTotpSecret == "" {
+		if client.WebPassword == "" && client.VerifyKey == password {
+			return true
 		}
-	} else if client.WebPassword == "" && client.VerifyKey == password {
-		return true
+		return client.WebPassword == password
 	}
-	return valid && client.WebPassword == passwordInput
+	password, totp = splitTOTP(password, totp)
+	return client.WebPassword == password && verifyTOTP(client.WebTotpSecret, totp)
 }
 
 func appendUniqueClientID(clientIDs []int, clientID int) []int {
 	if clientID <= 0 {
 		return clientIDs
 	}
-	for _, current := range clientIDs {
-		if current == clientID {
-			return clientIDs
-		}
+	if slices.Contains(clientIDs, clientID) {
+		return clientIDs
 	}
 	return append(clientIDs, clientID)
 }
@@ -330,11 +356,4 @@ func (s DefaultAuthService) config() *servercfg.Snapshot {
 		}
 	}
 	return servercfg.Current()
-}
-
-func (s DefaultAuthService) repo() Repository {
-	if s.Backend.Repository != nil {
-		return s.Backend.Repository
-	}
-	return DefaultBackend().Repository
 }

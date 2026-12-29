@@ -4,10 +4,12 @@
 package acl
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/djylb/geomatch"
 )
@@ -16,17 +18,18 @@ import (
 // loaded once for all of them.
 var geo = geomatch.NewGeoData(geomatch.GeoFiles{})
 
-// SetGeoData sets the geoip and geosite files. Lists compiled from other
-// files report stale and are refreshed by Refresh. ext-ip: rules of the
-// global lists resolve relative names next to the geoip file.
-func SetGeoData(ipFile, siteFile string) {
-	geo.SetFiles(geomatch.GeoFiles{IP: ipFile, Site: siteFile})
+// SetGeoData sets the geoip, geosite and AS number files of geoip:,
+// geosite: and asn: rules. Lists compiled from other files are recompiled by
+// RefreshGeoData. ext-ip: rules of the global lists resolve relative names
+// next to the geoip file.
+func SetGeoData(ipFile, siteFile, asnFile string) {
+	geo.SetFiles(geomatch.GeoFiles{IP: ipFile, Site: siteFile, ASN: asnFile})
 }
 
-// GeoFiles returns the geoip and geosite files.
-func GeoFiles() (ipFile, siteFile string) {
+// GeoFiles returns the geoip, geosite and AS number files.
+func GeoFiles() (ipFile, siteFile, asnFile string) {
 	f := geo.Files()
-	return f.IP, f.Site
+	return f.IP, f.Site, f.ASN
 }
 
 // GeoIPCodes returns the codes available in the active GeoIP database.
@@ -34,11 +37,24 @@ func GeoIPCodes() ([]string, error) {
 	return geo.IPCodes("")
 }
 
-// GeoGeneration checks the geodata files and returns a number that grows
-// whenever one of them changed, so that callers refresh their lists only
-// then.
-func GeoGeneration() uint64 {
-	return geo.Check()
+// RefreshGeoData checks the geodata files once for all lists and recompiles
+// the lists whose files changed. A list that new geodata breaks keeps its
+// rules and is reported in Failed; RefreshError tells why, and its Tag is the
+// owner CompileSource was given.
+func RefreshGeoData() geomatch.RefreshResult {
+	return geo.RefreshLives()
+}
+
+// WatchGeoData runs RefreshGeoData every interval until ctx ends, and calls
+// report with each result that changed a list.
+func WatchGeoData(ctx context.Context, interval time.Duration, report func(geomatch.RefreshResult)) error {
+	return geo.WatchLives(ctx, interval, report)
+}
+
+// RefreshError returns the rules of a list of RefreshGeoData's Failed that
+// the new geodata cannot serve, by line.
+func RefreshError(l *geomatch.Live) error {
+	return ruleError(l.RefreshErr())
 }
 
 // Scope tells who may write a list, which bounds what it may contain.
@@ -74,14 +90,18 @@ func SetMaxRules(n int) {
 	maxRules = n
 }
 
+// sourceCompiler compiles source rules: they match the visitor's address,
+// whose port says nothing about the visitor, so rules with ports are
+// rejected.
 func sourceCompiler(s Scope) geomatch.Compiler {
 	if s == ScopeGlobal {
-		return geomatch.Compiler{GeoData: geo, Kinds: geomatch.IPKinds, ExtFiles: geomatch.ExtLocal}
+		return geomatch.Compiler{GeoData: geo, Kinds: geomatch.IPKinds, ExtFiles: geomatch.ExtLocal, NoPorts: true}
 	}
 	return geomatch.Compiler{
 		GeoData:  geo,
 		Kinds:    geomatch.IPKinds,
 		ExtFiles: geomatch.ExtNone,
+		NoPorts:  true,
 		Limits:   geomatch.Limits{MaxRules: maxRules, MaxRuleLen: maxRuleLen},
 	}
 }

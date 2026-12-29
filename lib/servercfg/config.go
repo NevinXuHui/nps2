@@ -11,7 +11,8 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/djylb/nps/lib/common"
+	"github.com/djylb/nps/lib/runenv"
+	"github.com/djylb/nps/lib/textutil"
 	viperini "github.com/go-viper/encoding/ini"
 	"github.com/spf13/viper"
 )
@@ -28,67 +29,28 @@ var (
 	appConfig        *store
 	appConfigPath    string
 	preferredPath    string
-	parsers          = make(map[string]parserFunc)
-	extensionFormats = make(map[string]string)
-	extensionOrder   []string
 	errConfigMissing = errors.New("server config not loaded")
 )
 
-func init() {
-	mustRegisterViperFormat("ini", ".conf", ".ini")
-	mustRegisterViperFormat("yaml", ".yaml", ".yml")
-	mustRegisterViperFormat("json", ".json")
-}
-
-func mustRegisterViperFormat(format string, extensions ...string) {
-	if err := RegisterViperFormat(format, extensions...); err != nil {
-		panic(err)
+// extensionOrder lists the config file extensions in the order a config
+// file is looked for; extensionFormats maps each to its Viper format.
+var (
+	extensionOrder   = []string{".conf", ".ini", ".yaml", ".yml", ".json"}
+	extensionFormats = map[string]string{
+		".conf": "ini",
+		".ini":  "ini",
+		".yaml": "yaml",
+		".yml":  "yaml",
+		".json": "json",
 	}
-}
-
-// RegisterViperFormat registers a new config format backed by Viper.
-func RegisterViperFormat(format string, extensions ...string) error {
-	return RegisterFormat(format, newViperParser(format), extensions...)
-}
-
-// RegisterFormat registers a parser for one or more file extensions.
-func RegisterFormat(format string, parser parserFunc, extensions ...string) error {
-	format = strings.TrimSpace(strings.ToLower(format))
-	if format == "" {
-		return fmt.Errorf("config format cannot be empty")
-	}
-	if parser == nil {
-		return fmt.Errorf("config parser for %q cannot be nil", format)
-	}
-	if len(extensions) == 0 {
-		return fmt.Errorf("config format %q must declare at least one extension", format)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	if _, exists := parsers[format]; exists {
-		return fmt.Errorf("config format %q already registered", format)
-	}
-	parsers[format] = parser
-	for _, ext := range extensions {
-		normalized := normalizeExt(ext)
-		if normalized == "" {
-			return fmt.Errorf("config format %q has invalid extension %q", format, ext)
-		}
-		if owner, exists := extensionFormats[normalized]; exists {
-			return fmt.Errorf("config extension %q already registered by %q", normalized, owner)
-		}
-		extensionFormats[normalized] = format
-		extensionOrder = append(extensionOrder, normalized)
-	}
-	return nil
-}
+)
 
 func newViperParser(format string) parserFunc {
 	return func(path string) (map[string]any, error) {
 		registry := viper.NewCodecRegistry()
-		if err := registry.RegisterCodec("ini", viperini.Codec{KeyDelimiter: "::"}); err != nil {
+		// A value runs to the end of its line: "#" and ";" inside passwords
+		// and keys are data, only whole-line comments are comments.
+		if err := registry.RegisterCodec("ini", viperini.Codec{KeyDelimiter: "::", LoadOptions: viperini.LoadOptions{IgnoreInlineComment: true}}); err != nil {
 			return nil, err
 		}
 		cfg := viper.NewWithOptions(
@@ -153,7 +115,7 @@ func DefaultPaths() []string {
 	mu.RUnlock()
 
 	candidates := []string{explicit}
-	for _, base := range []string{common.GetRunPath(), common.GetAppPath()} {
+	for _, base := range []string{runenv.GetRunPath(), runenv.GetAppPath()} {
 		for _, ext := range SupportedExtensions() {
 			candidates = append(candidates, filepath.Join(base, "conf", "nps"+ext))
 		}
@@ -161,17 +123,13 @@ func DefaultPaths() []string {
 	return dedupePaths(candidates...)
 }
 
-// SupportedExtensions returns all registered config file extensions.
+// SupportedExtensions returns all supported config file extensions.
 func SupportedExtensions() []string {
-	mu.RLock()
-	defer mu.RUnlock()
 	return slices.Clone(extensionOrder)
 }
 
-// IsSupportedConfigPath reports whether the file extension maps to a registered parser.
+// IsSupportedConfigPath reports whether the file extension maps to a parser.
 func IsSupportedConfigPath(path string) bool {
-	mu.RLock()
-	defer mu.RUnlock()
 	_, ok := extensionFormats[normalizeExt(filepath.Ext(path))]
 	return ok
 }
@@ -207,18 +165,28 @@ func Path() string {
 
 // Load loads the server config from the provided file.
 func Load(path string) error {
+	cfg, err := read(path)
+	if err != nil {
+		return err
+	}
+	commit(path, cfg)
+	return nil
+}
+
+// read parses the config file at path without making it current.
+func read(path string) (*store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return fmt.Errorf("config path cannot be empty")
+		return nil, fmt.Errorf("config path cannot be empty")
 	}
 
 	parser, format, err := parserForPath(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	values, err := parser(path)
 	if err != nil {
-		return fmt.Errorf("parse %s config %s: %w", format, path, err)
+		return nil, fmt.Errorf("parse %s config %s: %w", format, path, err)
 	}
 	snapshot := buildSnapshot(values)
 	keyPath := snapshot.Web.InstanceKeyFile
@@ -230,15 +198,18 @@ func Load(path string) error {
 	}
 	snapshot.Web.InstanceKeyFile, err = filepath.Abs(keyPath)
 	if err != nil {
-		return fmt.Errorf("resolve instance key path: %w", err)
+		return nil, fmt.Errorf("resolve instance key path: %w", err)
 	}
+	return &store{values: values, snapshot: snapshot}, nil
+}
 
+// commit makes cfg, read from path, the current config.
+func commit(path string, cfg *store) {
 	mu.Lock()
-	appConfig = &store{values: values, snapshot: snapshot}
+	appConfig = cfg
 	appConfigPath = path
 	mu.Unlock()
-	currentSnapshot.Store(snapshot)
-	return nil
+	currentSnapshot.Store(cfg.snapshot)
 }
 
 // LoadCandidates loads the first readable config file from the provided paths.
@@ -263,25 +234,11 @@ func LoadDefault() error {
 	return LoadCandidates(DefaultPaths()...)
 }
 
-// Reload reloads the currently loaded config file. If no config has been loaded
-// yet, it falls back to the default candidate paths.
-func Reload() error {
-	if path := Path(); path != "" {
-		return Load(path)
-	}
-	return LoadDefault()
-}
-
 func parserForPath(path string) (parserFunc, string, error) {
 	ext := normalizeExt(filepath.Ext(path))
 
-	mu.RLock()
-	format, ok := extensionFormats[ext]
-	parser := parsers[format]
-	mu.RUnlock()
-
-	if ok && parser != nil {
-		return parser, format, nil
+	if format, ok := extensionFormats[ext]; ok {
+		return newViperParser(format), format, nil
 	}
 	if ext == "" {
 		return nil, "", fmt.Errorf("config path %s has no extension", path)
@@ -454,9 +411,9 @@ func toBool(value any) (bool, error) {
 	case bool:
 		return v, nil
 	case string:
-		return strconv.ParseBool(strings.TrimSpace(v))
+		return textutil.ParseBool(v)
 	default:
-		return strconv.ParseBool(stringifyValue(v))
+		return textutil.ParseBool(stringifyValue(v))
 	}
 }
 

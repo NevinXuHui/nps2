@@ -4,14 +4,16 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"math"
+	"net"
 	"strconv"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/netaddr"
 	"github.com/djylb/nps/lib/rate"
 	"github.com/djylb/nps/lib/servercfg"
+	"github.com/djylb/nps/lib/textutil"
 	"github.com/djylb/nps/server/connection"
 )
 
@@ -20,25 +22,6 @@ type BridgeEndpoint struct {
 	Addr string
 	IP   string
 	Port string
-}
-
-func UniqueStringsPreserveOrder(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, len(values))
-	for i := len(values) - 1; i >= 0; i-- {
-		if _, ok := seen[values[i]]; ok {
-			continue
-		}
-		seen[values[i]] = struct{}{}
-		result = append(result, values[i])
-	}
-	for i, j := 0, len(result)-1; i < j; i, j = i+1, j-1 {
-		result[i], result[j] = result[j], result[i]
-	}
-	return result
 }
 
 func ValidAuthKey(configKey, md5Key string, timestamp int, nowUnix int64) bool {
@@ -59,7 +42,7 @@ func BestBridge(cfg *servercfg.Snapshot, host string) BridgeEndpoint {
 	if cfg == nil {
 		cfg = servercfg.Current()
 	}
-	bridgeIP := common.GetIpByAddr(defaultString(cfg.Bridge.Addr, host))
+	bridgeIP := netaddr.Host(defaultString(cfg.Bridge.Addr, host))
 	if strings.IndexByte(bridgeIP, ':') >= 0 && (!strings.HasPrefix(bridgeIP, "[") || !strings.HasSuffix(bridgeIP, "]")) {
 		bridgeIP = "[" + bridgeIP + "]"
 	}
@@ -67,82 +50,73 @@ func BestBridge(cfg *servercfg.Snapshot, host string) BridgeEndpoint {
 	result := BridgeEndpoint{
 		Type: cfg.Bridge.PrimaryType,
 		IP:   bridgeIP,
-		Port: strconv.Itoa(connection.BridgePort),
+		Port: strconv.Itoa(connection.Network().BridgePort),
 	}
-	result.Addr = result.IP + ":" + result.Port
+	result.Addr = net.JoinHostPort(result.IP, result.Port)
 
 	switch {
 	case cfg.Bridge.Display.TLS.Show:
 		result.Type = "tls"
-		result.Port = defaultString(cfg.Bridge.Display.TLS.Port, strconv.Itoa(connection.BridgeTlsPort))
+		result.Port = defaultString(cfg.Bridge.Display.TLS.Port, strconv.Itoa(connection.Network().BridgeTLSPort))
 		result.IP = defaultString(cfg.Bridge.Display.TLS.IP, bridgeIP)
-		result.Addr = result.IP + ":" + result.Port
+		result.Addr = net.JoinHostPort(result.IP, result.Port)
 	case cfg.Bridge.Display.QUIC.Show:
 		result.Type = "quic"
-		result.Port = defaultString(cfg.Bridge.Display.QUIC.Port, strconv.Itoa(connection.BridgeQuicPort))
+		result.Port = defaultString(cfg.Bridge.Display.QUIC.Port, strconv.Itoa(connection.Network().BridgeQUICPort))
 		result.IP = defaultString(cfg.Bridge.Display.QUIC.IP, bridgeIP)
-		result.Addr = result.IP + ":" + result.Port
+		result.Addr = net.JoinHostPort(result.IP, result.Port)
 		quicALPN := defaultString(cfg.Bridge.Display.QUIC.ALPN, defaultQuicALPN())
 		if quicALPN != "" && quicALPN != "nps" {
 			result.Addr += "/" + quicALPN
 		}
 	case cfg.Bridge.Display.WSS.Show:
 		result.Type = "wss"
-		result.Port = defaultString(cfg.Bridge.Display.WSS.Port, strconv.Itoa(connection.BridgeWssPort))
+		result.Port = defaultString(cfg.Bridge.Display.WSS.Port, strconv.Itoa(connection.Network().BridgeWSSPort))
 		result.IP = defaultString(cfg.Bridge.Display.WSS.IP, bridgeIP)
-		result.Addr = result.IP + ":" + result.Port + cfg.Bridge.Display.Path
+		result.Addr = net.JoinHostPort(result.IP, result.Port) + cfg.Bridge.Display.Path
 	case cfg.Bridge.Display.TCP.Show:
 		result.Type = "tcp"
-		result.Port = defaultString(cfg.Bridge.Display.TCP.Port, strconv.Itoa(connection.BridgeTcpPort))
+		result.Port = defaultString(cfg.Bridge.Display.TCP.Port, strconv.Itoa(connection.Network().BridgeTCPPort))
 		result.IP = defaultString(cfg.Bridge.Display.TCP.IP, bridgeIP)
-		result.Addr = result.IP + ":" + result.Port
+		result.Addr = net.JoinHostPort(result.IP, result.Port)
 	case cfg.Bridge.Display.KCP.Show:
 		result.Type = "kcp"
-		result.Port = defaultString(cfg.Bridge.Display.KCP.Port, strconv.Itoa(connection.BridgeKcpPort))
+		result.Port = defaultString(cfg.Bridge.Display.KCP.Port, strconv.Itoa(connection.Network().BridgeKCPPort))
 		result.IP = defaultString(cfg.Bridge.Display.KCP.IP, bridgeIP)
-		result.Addr = result.IP + ":" + result.Port
+		result.Addr = net.JoinHostPort(result.IP, result.Port)
 	case cfg.Bridge.Display.WS.Show:
 		result.Type = "ws"
-		result.Port = defaultString(cfg.Bridge.Display.WS.Port, strconv.Itoa(connection.BridgeWsPort))
+		result.Port = defaultString(cfg.Bridge.Display.WS.Port, strconv.Itoa(connection.Network().BridgeWSPort))
 		result.IP = defaultString(cfg.Bridge.Display.WS.IP, bridgeIP)
-		result.Addr = result.IP + ":" + result.Port + cfg.Bridge.Display.Path
+		result.Addr = net.JoinHostPort(result.IP, result.Port) + cfg.Bridge.Display.Path
 	}
 
 	return result
 }
 
-func ClearClientStatus(client *file.Client, name string) {
-	clearClientStatus(client, name)
-}
-
-func changeTunnelStatus(id int, name, action string) error {
-	tunnel, err := DefaultBackend().repo().GetTunnel(id)
+func changeTunnelStatus(repo Repository, id int, name, action string) error {
+	tunnel, err := repo.GetTunnel(id)
 	if err != nil {
-		return err
-	}
-
-	if file.ClusterEnabled() && strings.TrimSpace(name) == "flow" {
-		if normalizeAction(action) != "clear" {
-			return fmt.Errorf("unsupported flow operation")
-		}
-		_, err := queueResourceCommand(tunnel.Node, "reset_flow", "tasks", id)
 		return err
 	}
 
 	if err := applyTunnelStatus(tunnel, name, action); err != nil {
 		return err
 	}
-	return DefaultBackend().repo().SaveTunnel(tunnel)
+	return repo.SaveTunnel(tunnel)
 }
-
-func applyTunnelStatus(tunnel *file.Tunnel, name, action string) error {
+func applyTunnelStatus(tunnel *model.Tunnel, name, action string) error {
 	switch strings.TrimSpace(name) {
 	case "http":
-		if err := applyBoolAction(&tunnel.HttpProxy, action); err != nil {
+		var err error
+		tunnel.Modify(func(t *model.Tunnel) { err = applyBoolAction(&t.HttpProxy, action) })
+		if err != nil {
 			return err
 		}
 	case "socks5":
-		if err := applyBoolAction(&tunnel.Socks5Proxy, action); err != nil {
+		var err error
+		tunnel.Modify(func(t *model.Tunnel) { err = applyBoolAction(&t.Socks5Proxy, action) })
+		if err != nil {
 			return err
 		}
 	case "flow":
@@ -159,7 +133,7 @@ func applyTunnelStatus(tunnel *file.Tunnel, name, action string) error {
 		if normalizeAction(action) != "clear" {
 			return fmt.Errorf("unsupported action %q for %s", action, name)
 		}
-		tunnel.Flow.SetTimeLimit(common.GetTimeNoErrByStr(""))
+		tunnel.Flow.SetTimeLimit(textutil.GetTimeNoErrByStr(""))
 	default:
 		return fmt.Errorf("unknown name: %q", name)
 	}
@@ -167,27 +141,18 @@ func applyTunnelStatus(tunnel *file.Tunnel, name, action string) error {
 	return nil
 }
 
-func changeHostStatus(id int, name, action string) error {
-	host, err := DefaultBackend().repo().GetHost(id)
+func changeHostStatus(repo Repository, id int, name, action string) error {
+	host, err := repo.GetHost(id)
 	if err != nil {
-		return err
-	}
-
-	if file.ClusterEnabled() && strings.TrimSpace(name) == "flow" {
-		if normalizeAction(action) != "clear" {
-			return fmt.Errorf("unsupported flow operation")
-		}
-		_, err := queueResourceCommand(host.Node, "reset_flow", "hosts", id)
 		return err
 	}
 
 	if err := applyHostStatus(host, name, action); err != nil {
 		return err
 	}
-	return DefaultBackend().repo().SaveHost(host, "")
+	return repo.SaveHost(host, "")
 }
-
-func applyHostStatus(host *file.Host, name, action string) error {
+func applyHostStatus(host *model.Host, name, action string) error {
 	switch strings.TrimSpace(name) {
 	case "flow":
 		if normalizeAction(action) != "clear" {
@@ -203,13 +168,17 @@ func applyHostStatus(host *file.Host, name, action string) error {
 		if normalizeAction(action) != "clear" {
 			return fmt.Errorf("unsupported action %q for %s", action, name)
 		}
-		host.Flow.SetTimeLimit(common.GetTimeNoErrByStr(""))
+		host.Flow.SetTimeLimit(textutil.GetTimeNoErrByStr(""))
 	case "auto_ssl":
-		if err := applyBoolAction(&host.AutoSSL, action); err != nil {
+		var err error
+		host.Modify(func(h *model.Host) { err = applyBoolAction(&h.AutoSSL, action) })
+		if err != nil {
 			return err
 		}
 	case "https_just_proxy":
-		if err := applyBoolAction(&host.HttpsJustProxy, action); err != nil {
+		var err error
+		host.Modify(func(h *model.Host) { err = applyBoolAction(&h.HttpsJustProxy, action) })
+		if err != nil {
 			return err
 		}
 	case "tls_offload":
@@ -217,69 +186,78 @@ func applyHostStatus(host *file.Host, name, action string) error {
 			return err
 		}
 	case "auto_https":
-		if err := applyBoolAction(&host.AutoHttps, action); err != nil {
+		var err error
+		host.Modify(func(h *model.Host) { err = applyBoolAction(&h.AutoHttps, action) })
+		if err != nil {
 			return err
 		}
 	case "auto_cors":
-		if err := applyBoolAction(&host.AutoCORS, action); err != nil {
+		var err error
+		host.Modify(func(h *model.Host) { err = applyBoolAction(&h.AutoCORS, action) })
+		if err != nil {
 			return err
 		}
 	case "compat_mode":
-		if err := applyBoolAction(&host.CompatMode, action); err != nil {
+		var err error
+		host.Modify(func(h *model.Host) { err = applyBoolAction(&h.CompatMode, action) })
+		if err != nil {
 			return err
 		}
 	case "target_is_https":
-		if err := applyBoolAction(&host.TargetIsHttps, action); err != nil {
+		var err error
+		host.Modify(func(h *model.Host) { err = applyBoolAction(&h.TargetIsHttps, action) })
+		if err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("unknown name: %q", name)
 	}
 
-	host.CertType = common.GetCertType(host.CertFile)
-	host.CertHash = crypt.FNV1a64(host.CertType, host.CertFile, host.KeyFile)
+	host.Modify(func(h *model.Host) {
+		h.CertType = crypt.GetCertType(h.CertFile)
+		h.CertHash = crypt.FNV1a64(h.CertType, h.CertFile, h.KeyFile)
+	})
 	return nil
 }
 
-func clearClientStatusByID(id int, name string) error {
-
+func clearClientStatusByID(repo Repository, id int, name string) error {
 	if id == 0 {
-		DefaultBackend().repo().RangeClients(func(client *file.Client) bool {
-			clearClientStatus(client, name)
+		repo.RangeClients(func(client *model.Client) bool {
+			clearClientStatus(repo, client, name)
 			return true
 		})
 		if strings.TrimSpace(name) == "flow" {
 			// clearing every client's traffic clears the server's total
 			rate.ResetGlobalTraffic()
-			if err := DefaultBackend().repo().PersistGlobal(); err != nil {
+			if err := repo.PersistGlobal(); err != nil {
 				return err
 			}
 		}
-		return DefaultBackend().repo().PersistClients()
+		return repo.PersistClients()
 	}
 
-	client, err := DefaultBackend().repo().GetClient(id)
+	client, err := repo.GetClient(id)
 	if err != nil {
 		return err
 	}
-	clearClientStatus(client, name)
-	return DefaultBackend().repo().SaveClient(client)
+	clearClientStatus(repo, client, name)
+	return repo.SaveClient(client)
 }
 
-func clearClientStatus(client *file.Client, name string) {
+func clearClientStatus(repo Repository, client *model.Client, name string) {
 	switch strings.TrimSpace(name) {
 	case "flow":
 		client.Flow.ResetTraffic()
-		client.ExportFlow = 0
-		client.InletFlow = 0
-		DefaultBackend().repo().RangeHosts(func(host *file.Host) bool {
-			if host.ClientSnapshot().Id == client.Id {
+		client.ExportFlow.Store(0)
+		client.InletFlow.Store(0)
+		repo.RangeHosts(func(host *model.Host) bool {
+			if host.Client.Id == client.Id {
 				host.Flow.ResetTraffic()
 			}
 			return true
 		})
-		DefaultBackend().repo().RangeTunnels(func(tunnel *file.Tunnel) bool {
-			if tunnel.ClientSnapshot().Id == client.Id {
+		repo.RangeTunnels(func(tunnel *model.Tunnel) bool {
+			if tunnel.Client.Id == client.Id {
 				tunnel.Flow.ResetTraffic()
 			}
 			return true
@@ -287,17 +265,13 @@ func clearClientStatus(client *file.Client, name string) {
 	case "flow_limit":
 		client.Flow.SetFlowLimit(0)
 	case "time_limit":
-		client.Flow.SetTimeLimit(common.GetTimeNoErrByStr(""))
+		client.Flow.SetTimeLimit(textutil.GetTimeNoErrByStr(""))
 	case "rate_limit":
 		client.RateLimit = 0
 	case "conn_limit":
 		client.SetMaxConn(0)
 	case "tunnel_limit":
 		client.MaxTunnelNum = 0
-	}
-
-	if file.ClusterEnabled() {
-		return
 	}
 
 	var limit int64
@@ -340,8 +314,8 @@ func defaultString(value, fallback string) string {
 }
 
 func defaultQuicALPN() string {
-	if len(connection.QuicAlpn) > 0 {
-		return connection.QuicAlpn[0]
+	if len(connection.Network().QUICALPNList) > 0 {
+		return connection.Network().QUICALPNList[0]
 	}
 	return "nps"
 }

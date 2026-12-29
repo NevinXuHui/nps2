@@ -19,28 +19,26 @@ type Persistence interface {
 	Save(kind string, data []byte) error
 }
 
-var persistence Persistence
-
 // SetPersistence must be called during startup, before GetDb or any worker.
-func SetPersistence(p Persistence) { persistence = p }
+func (s *JsonDb) SetPersistence(p Persistence) { s.persistence = p }
 
-func (s *JsonDb) loadObjects(path string, t interface{}, f func(interface{})) {
-	if persistence == nil {
-		loadSyncMapFromFile(path, t, f)
-		return
+func (s *JsonDb) loadObjects(path string, t interface{}, f func(interface{})) error {
+	if s.persistence == nil {
+		return loadSyncMapFromFile(path, t, f)
 	}
 	kind := fileKind(path)
-	b, err := persistence.Load(kind)
+	b, err := s.persistence.Load(kind)
 	if err == nil {
 		err = loadJsonFile(b, t, f)
 	}
 	if err != nil {
-		panic(fmt.Errorf("load %s from database: %w", kind, err))
+		return fmt.Errorf("load %s from database: %w", kind, err)
 	}
+	return nil
 }
 
 func (s *JsonDb) storeObjects(m *sync.Map, path string) error {
-	if persistence == nil {
+	if s.persistence == nil {
 		return storeSyncMapToFile(m, path)
 	}
 	var b bytes.Buffer
@@ -51,25 +49,25 @@ func (s *JsonDb) storeObjects(m *sync.Map, path string) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	return persistence.Save(fileKind(path), b.Bytes())
+	return s.persistence.Save(fileKind(path), b.Bytes())
 }
 
 func fileKind(path string) string { return filepath.Base(path[:len(path)-len(filepath.Ext(path))]) }
 
-func (s *JsonDb) loadGlobal(f func(string)) {
-	if persistence == nil {
-		loadSyncMapFromFileWithSingleJson(s.GlobalFilePath, f)
-		return
+func (s *JsonDb) loadGlobal(f func(string)) error {
+	if s.persistence == nil {
+		return loadSyncMapFromFileWithSingleJson(s.GlobalFilePath, f)
 	}
-	b, err := persistence.Load("global")
+	b, err := s.persistence.Load("global")
 	if err != nil {
-		panic(fmt.Errorf("load global from database: %w", err))
+		return err
 	}
 	f(string(b))
+	return nil
 }
 
 func (s *JsonDb) storeGlobal() error {
-	if persistence == nil {
+	if s.persistence == nil {
 		return storeGlobalToFile(s.Global, s.GlobalFilePath)
 	}
 	if s.Global != nil {
@@ -82,7 +80,7 @@ func (s *JsonDb) storeGlobal() error {
 	if err != nil {
 		return err
 	}
-	return persistence.Save("global", b)
+	return s.persistence.Save("global", b)
 }
 
 // ReadImport validates existing JSON and legacy files without changing them.

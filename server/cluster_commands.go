@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"github.com/djylb/nps/lib/cluster"
-	"github.com/djylb/nps/lib/file"
 )
 
 // Entries contain command identity and safe status only, never payload or executor errors.
@@ -23,12 +22,12 @@ func journalEntry(cmd cluster.Command) commandJournalEntry {
 	return commandJournalEntry{ID: cmd.ID, Node: cmd.Node, Action: cmd.Action, Kind: cmd.Kind, ObjectID: cmd.ObjectID}
 }
 
-// executeClusterCommandOnce runs under ClusterWithLock. A durable intent precedes
+// s.executeClusterCommandOnce runs under ClusterWithLock. A durable intent precedes
 // every side effect; an interrupted intent is uncertain and is never replayed.
 // This trades automatic recovery for protection against repeated destructive operations.
-func executeClusterCommandOnce(cmd cluster.Command) (string, error) {
+func (s *Server) executeClusterCommandOnce(cmd cluster.Command) (string, error) {
 	unavailable := errors.New("node command journal unavailable")
-	path := filepath.Join(file.GetDb().JsonDb.RunPath, "conf", "cluster-commands-"+file.ClusterNode()+".jsonl")
+	path := filepath.Join(s.db.JsonDb.RunPath, "conf", "cluster-commands-"+s.db.JsonDb.ClusterNode()+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", unavailable
 	}
@@ -94,7 +93,7 @@ func executeClusterCommandOnce(cmd cluster.Command) (string, error) {
 	if err := appendEntry(wanted); err != nil {
 		return "", err
 	}
-	if err := executeClusterCommand(cmd); err != nil {
+	if err := s.executeClusterCommand(cmd); err != nil {
 		wanted.Error = "node operation failed"
 	}
 	wanted.State = "done"

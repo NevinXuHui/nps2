@@ -1,62 +1,166 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"html/template"
+	"os"
 	"regexp"
 	"strings"
 
-	"github.com/djylb/nps/lib/common"
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/connprofile"
+	"github.com/djylb/nps/lib/crypt"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/runenv"
+	"github.com/djylb/nps/lib/textutil"
+	"github.com/djylb/slogx"
 )
 
+var log = slogx.Module("config")
+
 type CommonConfig struct {
-	Server           string
-	VKey             string
-	Tp               string //bridgeType kcp or tcp
-	AutoReconnection bool
-	TlsEnable        bool
-	ProxyUrl         string
-	LocalIP          string
-	DnsServer        string
-	NtpServer        string
+	Client *model.Client
+	Server string
+	VKey   string
+	Tp     string //bridgeType kcp or tcp
+	Pipes  string // connprofile.PipesSingle or PipesMulti
+	// SchedulerUp is connprofile.Schedulers, new protocol.
+	SchedulerUp string
+	ProxyUrl    string
+	LocalIP     string
+	DnsServer   string
+	NtpServer   string
+	// UpdateMirrors is the list of extra update download mirrors (update_mirrors).
+	UpdateMirrors string
+	// InstallID is the install_id setting of the process (installid.Configure):
+	// "" derives it automatically, "off" sends none.
+	InstallID string
+	// Role is the set of roles of the connection, as connprofile.NormalizeRole
+	// writes it (launch key role): empty means the roles follow from what
+	// is written for the connection.
+	Role string
+	CoreSettings
 	NtpInterval      int
-	Client           *file.Client
-	DisconnectTime   int
+	AutoReconnection bool
 }
 
-type LocalServer struct {
-	Type       string
-	Port       int
-	Ip         string
-	Password   string
-	Target     string
-	TargetType string
-	Fallback   bool
-	LocalProxy bool
+// CoreSettings are the [common] keys of the new protocol; the zero value of
+// each is the protocol's own default.
+type CoreSettings struct {
+	MaxLanes      int    // session_max_lanes: 0 is 16, 1 turns lanes off
+	RelayIdle     int    // relay_idle, seconds: 0 is 60
+	KeepServer    bool   // p2p_visitor_keep_server
+	ResumeTimeout int    // session_resume_timeout, seconds: 0 is 30, negative no resume
+	UsageInterval int    // session_usage_interval, seconds between reports of direct traffic: 0 is 60, negative never
+	Pin           string // new_protocol_pin: hex key id the server must have, "" for none
+}
+
+// Defaults are the values a [common] section starts from. The command line
+// sets them before any file is read, so that a flag is the default of every
+// file and launch payload that does not set the key itself.
+type Defaults struct {
+	Pipes       string
+	SchedulerUp string
+	CoreSettings
+}
+
+// CommonDefaults is set once at start-up, before configuration is parsed.
+var CommonDefaults Defaults
+
+// NewCommonConfig returns a [common] section with no key set: the defaults of
+// CommonDefaults and of the keys. dealCommon and the command line build their
+// connection settings from it, so that both have the same defaults.
+func NewCommonConfig() *CommonConfig {
+	c := &CommonConfig{
+		Tp:               "tcp",
+		AutoReconnection: true,
+		Pipes:            CommonDefaults.Pipes,
+		SchedulerUp:      CommonDefaults.SchedulerUp,
+		CoreSettings:     CommonDefaults.CoreSettings,
+		Client:           model.NewClient("", true, true),
+	}
+	c.Client.Cnf = new(model.Config)
+	return c
 }
 
 type Config struct {
 	content      string
 	title        []string
 	CommonConfig *CommonConfig
-	Hosts        []*file.Host
-	Tasks        []*file.Tunnel
-	Healths      []*file.Health
+	Hosts        []*model.Host
+	Tasks        []*model.Tunnel
 	LocalServer  []*LocalServer
+	legacy       bool // settings of an earlier version were converted (legacy.go)
 }
 
 // NewConfig loads and parses an npc configuration file.
 func NewConfig(path string) (*Config, error) {
-	b, err := common.ReadAllFromFile(path)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	return parseConfig(string(b))
 }
 
+// Parse parses npc configuration text, as NewConfig does for a file.
+func Parse(content string) (*Config, error) {
+	return parseConfig(content)
+}
+
+// ParseUntrusted parses configuration text from a source other than the local
+// user. Nothing in it reaches the local machine: templates and the keys in
+// localKeys are refused before any section is read, so parsing reads no file
+// and opens no listener.
+func ParseUntrusted(raw string) (*Config, error) {
+	content := textutil.NormalizeNewlines(raw)
+	if strings.Contains(content, "{{") { // templates can read the environment
+		return nil, errors.New("untrusted configuration may not use templates")
+	}
+	sections, err := parseSections(content)
+	if err != nil {
+		return nil, err
+	}
+	for _, sec := range sections {
+		for _, line := range textutil.SplitLines(sec.body) {
+			if item, ok := splitKV(line); ok && localKeys[item[0]] {
+				return nil, fmt.Errorf("untrusted configuration may not set %q", item[0])
+			}
+		}
+	}
+	c, err := buildConfig(content, sections)
+	if err != nil {
+		return nil, err
+	}
+	return c, c.checkUntrusted()
+}
+
+// localKeys reach the local machine's files, open debug listeners or change
+// the resolver of the whole process, which only the local user may ask for.
+var localKeys = map[string]bool{
+	"multi_account": true, "cert_file": true, "key_file": true,
+	"local_path": true, "strip_pre": true, "pprof_addr": true, "dns_server": true,
+	"install_id": true,
+}
+
+// checkUntrusted refuses a parsed configuration that serves or reads local
+// files, whichever key led to it.
+func (c *Config) checkUntrusted() error {
+	for _, t := range c.Tasks {
+		if strings.EqualFold(t.Mode, "file") || t.LocalPath != "" || t.StripPre != "" || t.MultiAccount.Content != "" {
+			return fmt.Errorf("untrusted configuration may not set local files in %q", t.Remark)
+		}
+	}
+	for _, h := range c.Hosts {
+		if h.CertFile != "" || h.KeyFile != "" || h.MultiAccount.Content != "" {
+			return fmt.Errorf("untrusted configuration may not set local files in %q", h.Remark)
+		}
+	}
+	return nil
+}
+
 func parseConfig(raw string) (*Config, error) {
-	content, err := common.ParseStr(common.NormalizeNewlines(raw))
+	content, err := parseEnvTemplate(textutil.NormalizeNewlines(raw))
 	if err != nil {
 		return nil, fmt.Errorf("parse template: %w", err)
 	}
@@ -64,6 +168,10 @@ func parseConfig(raw string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return buildConfig(content, sections)
+}
+
+func buildConfig(content string, sections []section) (*Config, error) {
 	c := &Config{content: content}
 	for _, sec := range sections {
 		c.title = append(c.title, "["+sec.name+"]")
@@ -71,31 +179,37 @@ func parseConfig(raw string) (*Config, error) {
 		keys := sectionKeys(sec.body)
 		switch {
 		case strings.HasPrefix(name, "secret") && !keys["mode"]:
-			local := delLocalService(sec.body)
-			local.Type = "secret"
-			c.LocalServer = append(c.LocalServer, local)
-		case strings.HasPrefix(name, "p2p") && !keys["mode"]:
-			local := delLocalService(sec.body)
-			if local.Type == "" {
-				local.Type = "p2p"
-			}
-			c.LocalServer = append(c.LocalServer, local)
-		case strings.HasPrefix(name, "health"):
-			c.Healths = append(c.Healths, dealHealth(sec.body))
+			l, old := delLocalService(sec.name, false, sec.body)
+			c.LocalServer, c.legacy = append(c.LocalServer, l), c.legacy || old
+		case legacyLocalSection(name, keys):
+			l, _ := delLocalService(sec.name, true, sec.body)
+			c.LocalServer, c.legacy = append(c.LocalServer, l), true
+		case legacySection(keys) != "":
+			log.Warn("legacy config section ignored", "name", sec.name, "detail", legacySection(keys))
 		case name == "common":
 			c.CommonConfig = dealCommon(sec.body)
 		case keys["host"]:
-			h := dealHost(sec.body)
+			h, err := dealHost(sec.body)
+			if err != nil {
+				return nil, fmt.Errorf("[%s]: %w", sec.name, err)
+			}
 			h.Remark = sec.name
 			c.Hosts = append(c.Hosts, h)
 		default:
-			t := dealTunnel(sec.body)
+			t, err := dealTunnel(sec.body)
+			if err != nil {
+				return nil, fmt.Errorf("[%s]: %w", sec.name, err)
+			}
 			t.Remark = sec.name
 			c.Tasks = append(c.Tasks, t)
+			c.legacy = c.legacy || legacyTunnelMode(t)
 		}
 	}
 	if c.CommonConfig == nil {
 		return nil, errors.New("missing [common] section")
+	}
+	if err := c.CommonConfig.checkConnection(); err != nil {
+		return nil, fmt.Errorf("[common]: %w", err)
 	}
 	return c, nil
 }
@@ -119,7 +233,7 @@ func parseSections(content string) ([]section, error) {
 		}
 		body = body[:0]
 	}
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -147,7 +261,7 @@ func parseSections(content string) ([]section, error) {
 // sectionKeys returns the set of keys present in a section body.
 func sectionKeys(body string) map[string]bool {
 	keys := make(map[string]bool)
-	for _, line := range splitStr(body) {
+	for _, line := range textutil.SplitLines(body) {
 		if item, ok := splitKV(line); ok {
 			keys[item[0]] = true
 		}
@@ -164,12 +278,9 @@ func splitKV(line string) (item [2]string, ok bool) {
 }
 
 func dealCommon(s string) *CommonConfig {
-	c := new(CommonConfig)
-	c.Tp = "tcp"
-	c.AutoReconnection = true
-	c.Client = file.NewClient("", true, true)
-	c.Client.Cnf = new(file.Config)
-	for _, v := range splitStr(s) {
+	c := NewCommonConfig()
+	var legacy legacyCommon
+	for _, v := range textutil.SplitLines(s) {
 		item, ok := splitKV(v)
 		if !ok {
 			continue
@@ -181,8 +292,26 @@ func dealCommon(s string) *CommonConfig {
 			c.VKey = item[1]
 		case "conn_type":
 			c.Tp = item[1]
+		case "pipes":
+			c.Pipes = item[1]
+		case "scheduler_up":
+			c.SchedulerUp = item[1]
+		case "session_max_lanes":
+			c.MaxLanes = textutil.GetIntNoErrByStr(item[1])
+		case "relay_idle":
+			c.RelayIdle = textutil.GetIntNoErrByStr(item[1])
+		case "p2p_visitor_keep_server":
+			c.KeepServer = parseBool(item)
+		case "role":
+			c.Role = item[1]
+		case "session_resume_timeout":
+			c.ResumeTimeout = textutil.GetIntNoErrByStr(item[1])
+		case "session_usage_interval":
+			c.UsageInterval = textutil.GetIntNoErrByStr(item[1])
+		case "new_protocol_pin":
+			c.Pin = item[1]
 		case "auto_reconnection":
-			c.AutoReconnection = common.GetBoolByStr(item[1])
+			c.AutoReconnection = parseBool(item)
 		case "basic_username":
 			c.Client.Cnf.U = item[1]
 		case "basic_password":
@@ -192,9 +321,9 @@ func dealCommon(s string) *CommonConfig {
 		case "web_username":
 			c.Client.WebUserName = item[1]
 		case "compress":
-			c.Client.Cnf.Compress = common.GetBoolByStr(item[1])
+			c.Client.Cnf.Compress = parseBool(item)
 		case "crypt":
-			c.Client.Cnf.Crypt = common.GetBoolByStr(item[1])
+			c.Client.Cnf.Crypt = parseBool(item)
 		case "proxy_url":
 			c.ProxyUrl = item[1]
 		case "local_ip":
@@ -203,197 +332,160 @@ func dealCommon(s string) *CommonConfig {
 			c.DnsServer = item[1]
 		case "ntp_server":
 			c.NtpServer = item[1]
+		case "update_mirrors":
+			c.UpdateMirrors = item[1]
+		case "install_id":
+			c.InstallID = item[1]
 		case "ntp_interval":
-			c.NtpInterval = common.GetIntNoErrByStr(item[1])
+			c.NtpInterval = textutil.GetIntNoErrByStr(item[1])
 		case "rate_limit":
-			c.Client.RateLimit = common.GetIntNoErrByStr(item[1])
+			c.Client.RateLimit = textutil.GetIntNoErrByStr(item[1])
 		case "flow_limit":
-			c.Client.Flow.FlowLimit = int64(common.GetIntNoErrByStr(item[1]))
+			c.Client.Flow.FlowLimit = int64(textutil.GetIntNoErrByStr(item[1]))
 		case "time_limit":
-			c.Client.Flow.TimeLimit = common.GetTimeNoErrByStr(item[1])
+			c.Client.Flow.TimeLimit = textutil.GetTimeNoErrByStr(item[1])
 		case "max_conn":
-			c.Client.SetMaxConn(common.GetIntNoErrByStr(item[1]))
+			c.Client.SetMaxConn(textutil.GetIntNoErrByStr(item[1]))
 		case "remark":
 			c.Client.Remark = item[1]
 		case "pprof_addr":
-			common.InitPProfByAddr(item[1])
-		case "disconnect_timeout":
-			c.DisconnectTime = common.GetIntNoErrByStr(item[1])
-		case "tls_enable":
-			c.TlsEnable = common.GetBoolByStr(item[1])
+			runenv.InitPProfByAddr(item[1])
+		default:
+			legacy.read(item)
 		}
 	}
+	legacy.apply(c)
 	return c
 }
 
-func dealHost(s string) *file.Host {
-	h := new(file.Host)
-	h.Target = new(file.Target)
-	h.Scheme = "all"
-	h.MultiAccount = new(file.MultiAccount)
+// checkConnection checks server_addr, a profile of carrier candidates, and
+// pipes, and sets Pipes to its canonical value.
+func (c *CommonConfig) checkConnection() error {
+	pipes, err := connprofile.ParsePipes(c.Pipes)
+	if err != nil {
+		return err
+	}
+	c.Pipes = pipes
+	if c.SchedulerUp, err = connprofile.ParseScheduler(c.SchedulerUp); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.Server) == "" {
+		return nil
+	}
+	_, err = connprofile.Parse(c.Server, c.Tp)
+	return err
+}
+
+func dealHost(s string) (*model.Host, error) {
+	h := &model.Host{Target: new(model.Target), MultiAccount: new(model.MultiAccount)}
+	setConfDefaults(model.HostSettings, h)
 	var headerChange, respHeaderChange string
-	for _, v := range splitStr(s) {
+	for _, v := range textutil.SplitLines(s) {
 		item, ok := splitKV(v)
 		if !ok {
 			continue
 		}
-		switch item[0] {
-		case "host":
-			h.Host = item[1]
-		case "upload_limit":
-			h.UploadLimit = max(common.GetIntNoErrByStr(item[1]), 0)
-		case "download_limit":
-			h.DownloadLimit = max(common.GetIntNoErrByStr(item[1]), 0)
-		case "target_addr":
-			h.Target.TargetStr = strings.ReplaceAll(item[1], ",", "\n")
-		case "proxy_protocol":
-			h.Target.ProxyProtocol = common.GetIntNoErrByStr(item[1])
-		case "host_change":
-			h.HostChange = item[1]
-		case "scheme":
-			h.Scheme = item[1]
-		case "location":
-			h.Location = item[1]
-		case "path_rewrite":
-			h.PathRewrite = item[1]
-		case "cert_file":
-			h.CertFile, _ = common.GetCertContent(item[1], "CERTIFICATE")
-		case "key_file":
-			h.KeyFile, _ = common.GetCertContent(item[1], "PRIVATE")
-		case "https_just_proxy":
-			h.HttpsJustProxy = common.GetBoolByStr(item[1])
-		case "auto_ssl":
-			h.AutoSSL = common.GetBoolByStr(item[1])
-		case "auto_https":
-			h.AutoHttps = common.GetBoolByStr(item[1])
-		case "auto_cors":
-			h.AutoCORS = common.GetBoolByStr(item[1])
-		case "compat_mode":
-			h.CompatMode = common.GetBoolByStr(item[1])
-		case "redirect_url":
-			h.RedirectURL = item[1]
-		case "target_is_https":
-			h.TargetIsHttps = common.GetBoolByStr(item[1])
-		case "multi_account":
-			if common.FileExists(item[1]) {
-				if b, err := common.ReadAllFromFile(item[1]); err != nil {
-					panic(err)
-				} else {
-					if content, err := common.ParseStr(string(b)); err != nil {
-						panic(err)
-					} else {
-						h.MultiAccount.Content = content
-						h.MultiAccount.AccountMap = dealMultiUser(content)
-					}
-				}
+		if item[0] == "multi_account" {
+			if err := loadMultiAccount(h.MultiAccount, item[1]); err != nil {
+				return nil, err
 			}
-		default:
-			if name, ok := strings.CutPrefix(item[0], "header_"); ok {
-				headerChange += name + ":" + item[1] + "\n"
-			}
-			if name, ok := strings.CutPrefix(item[0], "response_"); ok {
-				respHeaderChange += name + ":" + item[1] + "\n"
-			}
-			h.HeaderChange = headerChange
-			h.RespHeaderChange = respHeaderChange
+			continue
+		}
+		if setConf(hostConf, h, item) {
+			continue
+		}
+		if name, ok := strings.CutPrefix(item[0], "header_"); ok {
+			headerChange += name + ":" + item[1] + "\n"
+		}
+		if name, ok := strings.CutPrefix(item[0], "response_"); ok {
+			respHeaderChange += name + ":" + item[1] + "\n"
 		}
 	}
-	return h
+	h.HeaderChange, h.RespHeaderChange = headerChange, respHeaderChange
+	return h, nil
 }
 
-func dealHealth(s string) *file.Health {
-	h := &file.Health{}
-	for _, v := range splitStr(s) {
-		item, ok := splitKV(v)
-		if !ok {
-			continue
-		}
-		switch item[0] {
-		case "health_check_timeout":
-			h.HealthCheckTimeout = common.GetIntNoErrByStr(item[1])
-		case "health_check_max_failed":
-			h.HealthMaxFail = common.GetIntNoErrByStr(item[1])
-		case "health_check_interval":
-			h.HealthCheckInterval = common.GetIntNoErrByStr(item[1])
-		case "health_http_url":
-			h.HttpHealthUrl = item[1]
-		case "health_check_type":
-			h.HealthCheckType = item[1]
-		case "health_check_target":
-			h.HealthCheckTarget = item[1]
+// The npc.conf keys of model.TunnelSettings and model.HostSettings.
+var tunnelConf, hostConf = confSettings(model.TunnelSettings), confSettings(model.HostSettings)
+
+func confSettings(settings []model.EntrySetting) map[string]model.EntrySetting {
+	m := make(map[string]model.EntrySetting)
+	for _, s := range settings {
+		if s.Conf != "" {
+			m[s.Conf] = s
 		}
 	}
-	return h
+	return m
 }
 
-func dealTunnel(s string) *file.Tunnel {
-	t := new(file.Tunnel)
-	t.Target = new(file.Target)
-	t.MultiAccount = new(file.MultiAccount)
-	for _, v := range splitStr(s) {
+func setConfDefaults(settings []model.EntrySetting, entry any) {
+	for _, s := range settings {
+		if s.Conf != "" && s.ConfDefault != "" {
+			_ = s.Set(entry, s.ConfDefault)
+		}
+	}
+}
+
+// setConf sets the setting item names on entry, reporting whether there is
+// one.
+func setConf(settings map[string]model.EntrySetting, entry any, item [2]string) bool {
+	s, ok := settings[item[0]]
+	if !ok {
+		return false
+	}
+	v := item[1]
+	if s.ConfList {
+		v = strings.ReplaceAll(v, ",", "\n")
+	}
+	if s.ConfPEM != "" {
+		v, _ = crypt.GetCertContent(v, s.ConfPEM)
+	}
+	if s.Set(entry, v) != nil {
+		log.Warn("config value is not a boolean, using false", "keys", item[0], "value", item[1])
+	}
+	return true
+}
+
+// loadMultiAccount fills m from the account file at path, if there is one.
+func loadMultiAccount(m *model.MultiAccount, path string) error {
+	if !runenv.FileExists(path) {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("multi_account: %w", err)
+	}
+	content, err := parseEnvTemplate(string(b))
+	if err != nil {
+		return fmt.Errorf("multi_account: %w", err)
+	}
+	m.Content = content
+	m.AccountMap = dealMultiUser(content)
+	return nil
+}
+
+func dealTunnel(s string) (*model.Tunnel, error) {
+	t := &model.Tunnel{Target: new(model.Target), MultiAccount: new(model.MultiAccount)}
+	setConfDefaults(model.TunnelSettings, t)
+	for _, v := range textutil.SplitLines(s) {
 		item, ok := splitKV(v)
 		if !ok {
 			continue
 		}
-		switch item[0] {
-		case "max_conn":
-			t.SetMaxConn(common.GetIntNoErrByStr(item[1]))
-		case "upload_limit":
-			t.UploadLimit = max(common.GetIntNoErrByStr(item[1]), 0)
-		case "download_limit":
-			t.DownloadLimit = max(common.GetIntNoErrByStr(item[1]), 0)
-		case "server_port":
-			t.Ports = item[1]
-		case "server_ip":
-			t.ServerIp = item[1]
-		case "mode":
-			t.Mode = item[1]
-		case "target_addr":
-			t.Target.TargetStr = strings.ReplaceAll(item[1], ",", "\n")
-		case "proxy_protocol":
-			t.Target.ProxyProtocol = common.GetIntNoErrByStr(item[1])
-		case "target_port":
-			t.Target.TargetStr = item[1]
-		case "target_ip":
-			t.TargetAddr = item[1]
-		case "password":
-			t.Password = item[1]
-		case "socks5_proxy":
-			t.Socks5Proxy = common.GetBoolByStr(item[1])
-		case "http_proxy":
-			t.HttpProxy = common.GetBoolByStr(item[1])
-		case "dest_acl_mode":
-			t.DestAclMode = common.GetIntNoErrByStr(item[1])
-		case "dest_acl_rules":
-			t.DestAclRules = strings.ReplaceAll(item[1], ",", "\n")
-		case "local_path":
-			t.LocalPath = item[1]
-		case "strip_pre":
-			t.StripPre = item[1]
-		case "read_only":
-			t.ReadOnly = common.GetBoolByStr(item[1])
-		case "multi_account":
-			if common.FileExists(item[1]) {
-				if b, err := common.ReadAllFromFile(item[1]); err != nil {
-					panic(err)
-				} else {
-					if content, err := common.ParseStr(string(b)); err != nil {
-						panic(err)
-					} else {
-						t.MultiAccount.Content = content
-						t.MultiAccount.AccountMap = dealMultiUser(content)
-					}
-				}
+		if item[0] == "multi_account" {
+			if err := loadMultiAccount(t.MultiAccount, item[1]); err != nil {
+				return nil, err
 			}
+			continue
 		}
+		setConf(tunnelConf, t, item)
 	}
-	return t
-
+	return t, nil
 }
 
 func dealMultiUser(s string) map[string]string {
 	multiUserMap := make(map[string]string)
-	for _, line := range splitStr(s) {
+	for _, line := range textutil.SplitLines(s) {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -414,37 +506,46 @@ func dealMultiUser(s string) map[string]string {
 	return multiUserMap
 }
 
-func delLocalService(s string) *LocalServer {
-	l := new(LocalServer)
-	for _, v := range splitStr(s) {
+// delLocalService reads a point-to-point access section. legacy is true for
+// a section of an earlier version ([p2p...]); old reports whether keys of
+// an earlier version were converted.
+func delLocalService(name string, legacy bool, s string) (l *LocalServer, old bool) {
+	l = new(LocalServer)
+	prev := legacyLocal{section: legacy}
+	for _, v := range textutil.SplitLines(s) {
 		item, ok := splitKV(v)
-		if !ok {
+		if !ok || prev.read(item) {
 			continue
 		}
 		switch item[0] {
 		case "local_port":
-			l.Port = common.GetIntNoErrByStr(item[1])
+			l.Port = textutil.GetIntNoErrByStr(item[1])
 		case "local_type":
-			l.Type = item[1]
+			l.Type = strings.ToLower(strings.TrimSpace(item[1]))
+		case "conn_mode":
+			l.ConnMode = strings.ToLower(strings.TrimSpace(item[1]))
 		case "local_ip":
 			l.Ip = item[1]
 		case "password":
 			l.Password = item[1]
 		case "target_addr":
 			l.Target = item[1]
-		case "target_type":
-			l.TargetType = item[1]
 		case "local_proxy":
-			l.LocalProxy = common.GetBoolByStr(item[1])
-		case "fallback_secret":
-			l.Fallback = common.GetBoolByStr(item[1])
+			l.LocalProxy = parseBool(item)
 		}
 	}
-	return l
+	old = prev.apply(name, l)
+	if l.Type == "" {
+		l.Type = LocalTCPUDP
+	}
+	if l.ConnMode == "" {
+		l.ConnMode = ConnAuto
+	}
+	return l, old
 }
 
 func getAllTitle(content string) ([]string, error) {
-	sections, err := parseSections(common.NormalizeNewlines(content))
+	sections, err := parseSections(textutil.NormalizeNewlines(content))
 	if err != nil {
 		return nil, err
 	}
@@ -455,6 +556,26 @@ func getAllTitle(content string) ([]string, error) {
 	return arr, nil
 }
 
-func splitStr(s string) []string {
-	return strings.Split(common.NormalizeNewlines(s), "\n")
+// parseEnvTemplate executes str as a text template over the environment.
+func parseEnvTemplate(str string) (string, error) {
+	tmp := template.New("npc")
+	w := new(bytes.Buffer)
+	tmp, err := tmp.Parse(str)
+	if err != nil {
+		return "", err
+	}
+	if err = tmp.Execute(w, runenv.GetEnvMap()); err != nil {
+		return "", err
+	}
+	return w.String(), nil
+}
+
+// parseBool reads the boolean value of item, warning about one that is not a
+// boolean and so counts as false.
+func parseBool(item [2]string) bool {
+	v, err := textutil.ParseBool(item[1])
+	if err != nil {
+		log.Warn("config value is not a boolean, using false", "keys", item[0], "value", item[1])
+	}
+	return v
 }

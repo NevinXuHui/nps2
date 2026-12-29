@@ -1,25 +1,35 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
 	"strconv"
 
-	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/conn"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/logevent"
 	"github.com/djylb/nps/lib/servercfg"
-	"github.com/djylb/nps/server/tool"
+	"github.com/djylb/slogx"
 )
 
-// StartIPRegisterServer serves handler, the registration page, to
-// bridge://ipreg targets and, when the configuration sets ip_register_port,
-// on a listener of its own.
-func StartIPRegisterServer(handler http.Handler) {
-	tool.IPRegisterListener = conn.NewVirtualListener(nil)
-	go func() { _ = http.Serve(tool.IPRegisterListener, handler) }()
-	cfg := servercfg.Current()
+// SetIPRegisterHandler sets the registration page that Start serves; call it
+// before Start. Without it the page does not run.
+func (s *Server) SetIPRegisterHandler(handler http.Handler) { s.ipRegHandler = handler }
+
+// startIPRegister serves the registration page to bridge://ipreg targets
+// and, when the configuration sets ip_register_port, on a listener of its own.
+func (s *Server) startIPRegister(cfg *servercfg.Snapshot) {
+	if s.ipRegHandler == nil {
+		return
+	}
+	hs := &http.Server{Handler: s.ipRegHandler, ErrorLog: slogx.HTTPErrorLog(webLog, "ip_register")}
+	if !s.own(hs) {
+		return
+	}
+	virtual := conn.NewVirtualListener(nil)
+	s.bridge.SetIPRegisterListener(virtual)
+	s.goWork("ip register", func(context.Context) { _ = hs.Serve(virtual) })
 	if cfg.App.IPRegisterPort <= 0 {
 		return
 	}
@@ -27,22 +37,24 @@ func StartIPRegisterServer(handler http.Handler) {
 	if cfg.App.IPRegisterCertFile != "" || cfg.App.IPRegisterKeyFile != "" {
 		cert, err := loadCertPair("ip_register", cfg.App.IPRegisterCertFile, cfg.App.IPRegisterKeyFile)
 		if err != nil {
-			logs.Error("IP registration page: %v", err)
+			slogx.Emit(context.Background(), log, &logevent.CertFailed, "route", "ip_register", "reason", "load_failed", "err", err)
 			return
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
 	}
-	addr := common.BuildAddress(cfg.App.IPRegisterIP, strconv.Itoa(cfg.App.IPRegisterPort))
+	addr := net.JoinHostPort(cfg.App.IPRegisterIP, strconv.Itoa(cfg.App.IPRegisterPort))
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
-		logs.Error("IP registration page: %v", err)
+		slogx.Emit(context.Background(), log, &logevent.ListenFailed, "route", "ip_register", "listen", addr, "reason", logevent.NetReason(err), "err", err)
 		return
 	}
-	scheme := "http"
+	carrier := "tcp"
 	if tlsConfig != nil {
 		l = tls.NewListener(l, tlsConfig)
-		scheme = "https"
+		carrier = "tls"
 	}
-	logs.Info("IP registration page listening on %s://%s", scheme, addr)
-	go func() { _ = http.Serve(l, handler) }()
+	slogx.Emit(context.Background(), log, &logevent.Listening, "route", "ip_register", "listen", addr, "carrier", carrier, "tls", tlsConfig != nil)
+	if !s.goWork("ip register listener", func(context.Context) { _ = hs.Serve(l) }) {
+		_ = l.Close()
+	}
 }

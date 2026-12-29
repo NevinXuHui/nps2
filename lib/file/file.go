@@ -2,9 +2,11 @@ package file
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,11 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/djylb/cfgfile"
 	"github.com/djylb/nps/lib/acl"
-	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/crypt"
-	"github.com/djylb/nps/lib/logs"
+	"github.com/djylb/nps/lib/index"
+	"github.com/djylb/nps/lib/model"
 	"github.com/djylb/nps/lib/rate"
+	"github.com/djylb/nps/lib/runenv"
 )
 
 func NewJsonDb(runPath string) *JsonDb {
@@ -26,83 +30,125 @@ func NewJsonDb(runPath string) *JsonDb {
 		HostFilePath:   filepath.Join(runPath, "conf", "hosts.json"),
 		ClientFilePath: filepath.Join(runPath, "conf", "clients.json"),
 		GlobalFilePath: filepath.Join(runPath, "conf", "global.json"),
+		hostIndex:      index.NewDomainIndex(),
+		vkeyIndex:      index.NewStringIDIndex(),
+		taskPasswords:  newTaskPasswords(),
 	}
 }
 
 type JsonDb struct {
-	Tasks            sync.Map
-	Hosts            sync.Map
-	HostsTmp         sync.Map
-	Clients          sync.Map
-	Global           *Glob
-	RunPath          string
-	ClientIncreaseId int32  //client increased id
-	TaskIncreaseId   int32  //task increased id
-	HostIncreaseId   int32  //host increased id
-	TaskFilePath     string //task file path
-	HostFilePath     string //host file path
-	ClientFilePath   string //client file path
-	GlobalFilePath   string //global file path
+	persistence       Persistence
+	clusterState      *clusterPersistence
+	npcRegistrationMu sync.Mutex
+	TaskLifecycleMu   sync.Mutex
+	vkeyIndex         *index.StringIDIndex   // blake2b of a verify key -> client id
+	hostIndex         *index.DomainIndex     // host name -> host ids
+	routes            sync.Map               // host id -> *model.HostRoute, derived from Hosts
+	entriesChanged    atomic.Pointer[func()] // see DbUtils.OnEntriesChanged
+	Global            *model.Glob
+	taskPasswords     *taskPasswords
+
+	Tasks    sync.Map
+	Hosts    sync.Map
+	HostsTmp sync.Map
+	Clients  sync.Map
+
+	HostFilePath   string //host file path
+	TaskFilePath   string //task file path
+	RunPath        string
+	GlobalFilePath string //global file path
+	ClientFilePath string //client file path
+
+	// client id -> ids of its tunnels and hosts, derived from Tasks and Hosts
+	hostClients, tunnelClients clientEntries
+
+	// one lock per file, so that two writes of a file never interleave
+	hostLock, taskLock, clientLock, globalLock sync.Mutex
+
+	HostIncreaseId   int32 //host increased id
+	TaskIncreaseId   int32 //task increased id
+	ClientIncreaseId int32 //client increased id
 }
 
-func (s *JsonDb) LoadTaskFromJsonFile() {
-	resetTaskPasswords()
-	s.loadObjects(s.TaskFilePath, Tunnel{}, func(v interface{}) {
+func (s *JsonDb) LoadTaskFromJsonFile() error {
+	s.taskPasswords.reset()
+	s.tunnelClients.reset()
+	converted := false
+	var companions []*model.Tunnel
+	defer func() {
+		if converted {
+			// write the converted tunnels back, so the conversion is done once
+			logStoreError(s.StoreTasksToJsonFile())
+		}
+	}()
+	defer func() {
+		// after the load: the new ids follow every stored one
+		converted = s.addFileCompanions(companions) || converted
+	}()
+	return s.loadObjects(s.TaskFilePath, model.Tunnel{}, func(v any) {
 		var err error
-		post := v.(*Tunnel)
+		post := v.(*model.Tunnel)
 		if post.Id <= 0 || post.Client == nil {
-			logs.Warn("Tunnel %d skipped: no id or client", post.Id)
+			log.Warn("tunnel skipped: no id or client", "tunnel", post.Id)
 			return
 		}
 		if post.Client, err = s.GetClient(post.Client.Id); err != nil {
 			return
 		}
 		if post.Flow == nil {
-			post.Flow = new(Flow)
+			post.Flow = new(model.Flow)
 		}
+		post.Flow.SetOwner(tunnelOwnerArgs(post)...)
 		if post.Target == nil {
-			post.Target = new(Target)
+			post.Target = new(model.Target)
 		}
-		_ = reserveTaskPassword(post, false)
+		_ = s.taskPasswords.reserve(post, false)
 		post.NowConn = 0
-		switch post.Mode {
-		case "socks5":
-			post.Mode = "mixProxy"
-			post.HttpProxy = false
-			post.Socks5Proxy = true
-		case "httpProxy":
-			post.Mode = "mixProxy"
-			post.HttpProxy = true
-			post.Socks5Proxy = false
+		if a, ok := model.ReplaceRetiredCompress(post.Compress); ok {
+			log.Warn("flate compression was removed, replaced by snappy", "tunnel", post.Id)
+			post.Compress, converted = a, true
 		}
-		if post.TargetType != common.ConnTCP && post.TargetType != common.ConnUDP {
-			post.TargetType = common.ConnAll
+		converted = legacyTask(post) || converted
+		if cs, ok := model.ConvertFileTunnel(post); ok {
+			// Replaced: a virtual service is what npc reports, never a record.
+			log.Warn("file tunnel converted to a tcp tunnel to its virtual service", "tunnel", post.Id, "target", post.Target.TargetStr, "tunnels", len(cs))
+			companions, converted = append(companions, cs...), true
+			return
 		}
+		post.TargetType = model.NormalizeTargetType(post.TargetType)
 		post.CompileDestACL()
 		post.CompileSourceLists(acl.ScopeUser, taskOwner(post))
 		s.Tasks.Store(post.Id, post)
+		s.indexTunnel(post.Id)
 		if post.Id > int(s.TaskIncreaseId) {
 			s.TaskIncreaseId = int32(post.Id)
 		}
 	})
 }
 
-func (s *JsonDb) LoadClientFromJsonFile() {
-	Blake2bVkeyIndex.Clear()
-	s.loadObjects(s.ClientFilePath, Client{}, func(v interface{}) {
-		post := v.(*Client)
+func (s *JsonDb) LoadClientFromJsonFile() error {
+	s.vkeyIndex.Clear()
+	converted := false
+	defer func() {
+		if converted {
+			// write the converted clients back, so the conversion is done once
+			logStoreError(s.StoreClientsToJsonFile())
+		}
+	}()
+	return s.loadObjects(s.ClientFilePath, model.Client{}, func(v any) {
+		post := v.(*model.Client)
 		if post.ConnectionHistory == nil {
-			post.ConnectionHistory = new(ConnectionHistory)
+			post.ConnectionHistory = new(model.ConnectionHistory)
 		}
 		if post.Id == 0 {
-			logs.Warn("Client skipped: no id")
+			log.Warn("client skipped: no id")
 			return
 		}
 		if post.Cnf == nil {
-			post.Cnf = new(Config)
+			post.Cnf = new(model.Config)
 		}
 		if post.Id > 0 {
-			Blake2bVkeyIndex.Add(crypt.Blake2b(post.VerifyKey), post.Id)
+			s.vkeyIndex.Add(crypt.Blake2b(post.VerifyKey), post.Id)
 		}
 		if post.RateLimit > 0 {
 			post.Rate = rate.NewRate(int64(post.RateLimit) * 1024)
@@ -110,11 +156,20 @@ func (s *JsonDb) LoadClientFromJsonFile() {
 			post.Rate = rate.NewRate(0)
 		}
 		post.Rate.Start()
+		if a, ok := model.ReplaceRetiredCompress(post.Cnf.CompressAlg); ok {
+			log.Warn("flate compression was removed, replaced by snappy", "client", post.Id)
+			post.Cnf.CompressAlg, converted = a, true
+		}
 		post.NowConn = 0
+		if old, ok := s.Clients.Load(post.Id); ok {
+			post.KeepSeen(old.(*model.Client).LastSeenTime())
+		}
+		post.CanUpdate, post.Shaped, post.Link = false, nil, nil
 		if post.Flow == nil {
-			post.Flow = new(Flow)
+			post.Flow = new(model.Flow)
 		}
 		post.Flow.MarkClient()
+		post.Flow.SetOwner("client", post.Id)
 		post.CompileSourceLists(acl.ScopeUser, clientOwner(post))
 		s.Clients.Store(post.Id, post)
 		if post.Id > int(s.ClientIncreaseId) {
@@ -123,40 +178,72 @@ func (s *JsonDb) LoadClientFromJsonFile() {
 	})
 }
 
-func (s *JsonDb) LoadHostFromJsonFile() {
-	HostIndex.Destroy()
-	s.loadObjects(s.HostFilePath, Host{}, func(v interface{}) {
+func (s *JsonDb) LoadHostFromJsonFile() error {
+	s.hostIndex.Destroy()
+	s.hostClients.reset()
+	s.routes.Clear()
+	converted := false
+	defer func() {
+		if converted {
+			// write the converted hosts back, so the conversion is done once
+			logStoreError(s.StoreHostToJsonFile())
+		}
+	}()
+	return s.loadObjects(s.HostFilePath, model.Host{}, func(v any) {
 		var err error
-		post := v.(*Host)
+		post := v.(*model.Host)
 		if post.Id <= 0 || post.Client == nil {
-			logs.Warn("Host %d skipped: no id or client", post.Id)
+			log.Warn("host skipped: no id or client", "host", post.Id)
 			return
 		}
 		if post.Client, err = s.GetClient(post.Client.Id); err != nil {
 			return
 		}
 		if post.Flow == nil {
-			post.Flow = new(Flow)
+			post.Flow = new(model.Flow)
 		}
 		if post.Target == nil {
-			post.Target = new(Target)
+			post.Target = new(model.Target)
 		}
-		normalizeHost(post)
+		if post.CertType == "" {
+			post.CertType = crypt.GetCertType(post.CertFile)
+		}
+		if post.CertHash == "" {
+			post.CertHash = crypt.FNV1a64(post.CertType, post.CertFile, post.KeyFile)
+		}
+		if post.Migrated() {
+			converted = true
+		}
+		if a, ok := model.ReplaceRetiredCompress(post.Compress); ok {
+			log.Warn("flate compression was removed, replaced by snappy", "host", post.Id)
+			post.Compress, converted = a, true
+		}
 		post.NowConn = 0
+		post.Flow.SetOwner(hostOwnerArgs(post)...)
 		post.CompileSourceLists(acl.ScopeUser, hostOwner(post))
 		s.Hosts.Store(post.Id, post)
-		HostIndex.Add(post.Host, post.Id)
+		s.hostIndex.Add(post.Host, post.Id)
+		s.indexHost(post.Id)
+		s.compileRoute(post)
 		if post.Id > int(s.HostIncreaseId) {
 			s.HostIncreaseId = int32(post.Id)
 		}
 	})
 }
 
-func (s *JsonDb) LoadGlobalFromJsonFile() {
-	s.loadGlobal(func(v string) {
-		post := new(Glob)
+func (s *JsonDb) LoadGlobalFromJsonFile() error {
+	err := s.loadGlobal(func(v string) {
+		post := new(model.Glob)
 		// "null", as older versions stored empty settings, leaves post nil
-		if json.Unmarshal([]byte(v), &post) != nil || post == nil {
+		if strings.TrimSpace(v) == "" {
+			return
+		}
+		if err := json.Unmarshal([]byte(v), &post); err != nil {
+			log.Error("store file not readable", "file", s.GlobalFilePath, "err", err)
+			backupUnreadable(s.GlobalFilePath, []byte(v))
+			return
+		}
+		if post == nil {
 			return
 		}
 		post.CompileSourceLists(acl.ScopeGlobal, "the global settings")
@@ -165,143 +252,163 @@ func (s *JsonDb) LoadGlobalFromJsonFile() {
 		s.Global = post
 	})
 	if s.Global == nil {
-		g := new(Glob)
+		g := new(model.Glob)
 		g.CompileSourceLists(acl.ScopeGlobal, "the global settings")
 		s.Global = g
 	}
+	return err
 }
 
-func clientOwner(c *Client) string { return "client " + strconv.Itoa(c.Id) }
-func taskOwner(t *Tunnel) string   { return "tunnel " + strconv.Itoa(t.Id) }
-func hostOwner(h *Host) string     { return "host " + strconv.Itoa(h.Id) + " (" + h.Host + ")" }
+func clientOwner(c *model.Client) string { return "client " + strconv.Itoa(c.Id) }
+func taskOwner(t *model.Tunnel) string   { return "tunnel " + strconv.Itoa(t.Id) }
+func hostOwner(h *model.Host) string     { return "host " + strconv.Itoa(h.Id) + " (" + h.Host + ")" }
 
-func (s *JsonDb) GetClient(id int) (c *Client, err error) {
+func (s *JsonDb) GetClient(id int) (c *model.Client, err error) {
 	if v, ok := s.Clients.Load(id); ok {
-		c = v.(*Client)
+		c = v.(*model.Client)
 		return
 	}
 	err = errors.New("can not find client")
 	return
 }
 
-var hostLock sync.Mutex
+// OnEntriesChanged makes f called after tunnels or hosts of s were stored
+// or changed in place, without any lock held; f must return promptly. The
+// server that owns s sets it before it starts.
+func (s *DbUtils) OnEntriesChanged(f func()) { s.JsonDb.entriesChanged.Store(&f) }
+
+func (s *JsonDb) notifyEntriesChanged() {
+	if f := s.entriesChanged.Load(); f != nil {
+		(*f)()
+	}
+}
 
 func (s *JsonDb) StoreHostToJsonFile() error {
-	if ClusterEnabled() {
+	if s.ClusterEnabled() {
 		return s.ClusterFlush("hosts")
 	}
-	hostLock.Lock()
-	defer hostLock.Unlock()
+	defer s.notifyEntriesChanged()
+	s.hostLock.Lock()
+	defer s.hostLock.Unlock()
 	return s.storeObjects(&s.Hosts, s.HostFilePath)
 }
 
-var taskLock sync.Mutex
-
 func (s *JsonDb) StoreTasksToJsonFile() error {
-	if ClusterEnabled() {
+	if s.ClusterEnabled() {
 		return s.ClusterFlush("tasks")
 	}
-	taskLock.Lock()
-	defer taskLock.Unlock()
+	defer s.notifyEntriesChanged()
+	s.taskLock.Lock()
+	defer s.taskLock.Unlock()
 	return s.storeObjects(&s.Tasks, s.TaskFilePath)
 }
 
-var clientLock sync.Mutex
-
 func (s *JsonDb) StoreClientsToJsonFile() error {
-	if ClusterEnabled() {
+	if s.ClusterEnabled() {
 		return s.ClusterFlush("clients")
 	}
-	clientLock.Lock()
-	defer clientLock.Unlock()
+	s.clientLock.Lock()
+	defer s.clientLock.Unlock()
 	return s.storeObjects(&s.Clients, s.ClientFilePath)
 }
 
-var globalLock sync.Mutex
-
 func (s *JsonDb) StoreGlobalToJsonFile() error {
-	if ClusterEnabled() {
+	if s.ClusterEnabled() {
 		return s.ClusterFlush("global")
 	}
-	globalLock.Lock()
-	defer globalLock.Unlock()
+	s.globalLock.Lock()
+	defer s.globalLock.Unlock()
 	return s.storeGlobal()
 }
 
 func (s *JsonDb) GetClientId() int32 {
-	if ClusterEnabled() {
-		return ClusterAllocateID("clients")
+	if s.ClusterEnabled() {
+		return s.ClusterAllocateID("clients")
 	}
 	return atomic.AddInt32(&s.ClientIncreaseId, 1)
 }
 
 func (s *JsonDb) GetTaskId() int32 {
-	if ClusterEnabled() {
-		return ClusterAllocateID("tasks")
+	if s.ClusterEnabled() {
+		return s.ClusterAllocateID("tasks")
 	}
 	return atomic.AddInt32(&s.TaskIncreaseId, 1)
 }
 
 func (s *JsonDb) GetHostId() int32 {
-	if ClusterEnabled() {
-		return ClusterAllocateID("hosts")
+	if s.ClusterEnabled() {
+		return s.ClusterAllocateID("hosts")
 	}
 	return atomic.AddInt32(&s.HostIncreaseId, 1)
 }
 
-func loadSyncMapFromFile(filePath string, t interface{}, f func(value interface{})) {
+func loadSyncMapFromFile(filePath string, t any, f func(value any)) error {
 	// 如果文件不存在，则创建空文件
-	if !common.FileExists(filePath) {
+	if !runenv.FileExists(filePath) {
 		if err := createEmptyFile(filePath); err != nil {
-			panic(err)
+			return err
 		}
 	}
 
 	// 读取文件内容
-	b, err := common.ReadAllFromFile(filePath)
+	b, err := os.ReadFile(filePath)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	// 加载新的json文件，是一个正常的json数组文件
 	err = loadJsonFile(b, t, f)
 
 	if err != nil {
-		logs.Warn("Load json file %s error: %v", filePath, err)
-		logs.Info("Load %s as obsolete json file", filePath)
+		log.Warn("store file not readable, loading it as the obsolete format", "file", filePath, "err", err)
+		backupUnreadable(filePath, b)
 		// 加载新json报错，则加载旧json
 		loadObsoleteJsonFile(b, t, f)
 	}
+	return nil
 }
 
-func loadObsoleteJsonFile(b []byte, t interface{}, f func(value interface{})) {
-	// 加载旧版的json文件，以"\n"+common.ConnDataSeq分隔
+// backupUnreadable keeps the content of a file that failed to parse as
+// filePath.bad, as the next save overwrites the file with what could be read.
+func backupUnreadable(filePath string, content []byte) {
+	if len(bytes.TrimSpace(content)) == 0 {
+		return
+	}
+	if err := os.WriteFile(filePath+".bad", content, 0o600); err != nil {
+		log.Error("unreadable store file not backed up", "file", filePath, "err", err)
+		return
+	}
+	log.Warn("unreadable store file kept", "file", filePath+".bad")
+}
+
+func loadObsoleteJsonFile(b []byte, t any, f func(value any)) {
+	// 加载旧版的json文件，以"\n"+connDataSeq分隔
 	var err error
 	// 根据分隔符处理内容
-	for _, v := range strings.Split(string(b), "\n"+common.ConnDataSeq) {
+	for v := range strings.SplitSeq(string(b), "\n"+connDataSeq) {
 		v = strings.TrimSpace(v)
 		if v == "" {
 			continue
 		}
 		switch t.(type) {
-		case Client:
-			var client Client
+		case model.Client:
+			var client model.Client
 			if err = json.Unmarshal([]byte(v), &client); err != nil {
 				fmt.Println("Error:", err)
 				return
 			}
 			f(&client)
 			//break
-		case Host:
-			var host Host
-			if err = json.Unmarshal([]byte(v), &host); err != nil {
+		case model.Host:
+			var host model.Host
+			if err = unmarshalHost([]byte(v), &host); err != nil {
 				fmt.Println("Error:", err)
 				return
 			}
 			f(&host)
 			//break
-		case Tunnel:
-			var tunnel Tunnel
+		case model.Tunnel:
+			var tunnel model.Tunnel
 			if err = json.Unmarshal([]byte(v), &tunnel); err != nil {
 				fmt.Println("Error:", err)
 				return
@@ -312,12 +419,12 @@ func loadObsoleteJsonFile(b []byte, t interface{}, f func(value interface{})) {
 	}
 }
 
-func loadJsonFile(b []byte, t interface{}, f func(value interface{})) error {
+func loadJsonFile(b []byte, t any, f func(value any)) error {
 	// 加载新的json文件，是一个正常的json数组文件
 	var err error
 	switch t.(type) {
-	case Client:
-		var clients []Client
+	case model.Client:
+		var clients []model.Client
 		if len(b) != 0 {
 			err = json.Unmarshal(b, &clients)
 			if err != nil {
@@ -328,11 +435,16 @@ func loadJsonFile(b []byte, t interface{}, f func(value interface{})) error {
 			f(&clients[i])
 		}
 		//break
-	case Host:
-		var hosts []Host
+	case model.Host:
+		var raws []json.RawMessage
 		if len(b) != 0 {
-			err = json.Unmarshal(b, &hosts)
-			if err != nil {
+			if err = json.Unmarshal(b, &raws); err != nil {
+				return err
+			}
+		}
+		hosts := make([]model.Host, len(raws))
+		for i, raw := range raws {
+			if err = unmarshalHost(raw, &hosts[i]); err != nil {
 				return err
 			}
 		}
@@ -340,8 +452,8 @@ func loadJsonFile(b []byte, t interface{}, f func(value interface{})) error {
 			f(&hosts[i])
 		}
 		//break
-	case Tunnel:
-		var tunnels []Tunnel
+	case model.Tunnel:
+		var tunnels []model.Tunnel
 		if len(b) != 0 {
 			err = json.Unmarshal(b, &tunnels)
 			if err != nil {
@@ -356,32 +468,30 @@ func loadJsonFile(b []byte, t interface{}, f func(value interface{})) error {
 	return nil
 }
 
-func loadSyncMapFromFileWithSingleJson(filePath string, f func(value string)) {
-	if !common.FileExists(filePath) {
-		if err := createEmptyFile(filePath); err != nil {
-			panic(err)
-		}
-		return
+func loadSyncMapFromFileWithSingleJson(filePath string, f func(value string)) error {
+	if !runenv.FileExists(filePath) {
+		return createEmptyFile(filePath)
 	}
 
-	b, err := common.ReadAllFromFile(filePath)
+	b, err := os.ReadFile(filePath)
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	f(string(b))
+	return nil
 }
 
 // 创建空文件的辅助函数
 func createEmptyFile(filePath string) error {
 	dir := filepath.Dir(filePath)
-	if !common.FileExists(dir) {
+	if !runenv.FileExists(dir) {
 		if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 			return err
 		}
 	}
 
-	if !common.FileExists(filePath) {
+	if !runenv.FileExists(filePath) {
 		file, err := os.Create(filePath)
 		if err != nil {
 			return err
@@ -395,30 +505,36 @@ func createEmptyFile(filePath string) error {
 func storeSyncMapToFile(m *sync.Map, filePath string) error {
 	return writeFileAtomic(filePath, func(w *bufio.Writer) error { return writeSyncMap(w, m) })
 }
-
 func writeSyncMap(w *bufio.Writer, m *sync.Map) error {
 	if _, err := w.WriteString("[\n"); err != nil {
 		return err
 	}
 	first := true
 	var rangeErr error
-	m.Range(func(key, value interface{}) bool {
+	m.Range(func(key, value any) bool {
 		switch v := value.(type) {
-		case *Tunnel:
+		case *model.Tunnel:
 			if v.NoStore {
 				return true
 			}
-			snapshot := v.Clone()
-			snapshot.WaitingClient = false
-			value = snapshot
-		case *Host:
+		case *model.Host:
 			if v.NoStore {
 				return true
 			}
-		case *Client:
+		case *model.Client:
 			if v.NoStore {
 				return true
 			}
+		}
+		// Tunnels and hosts are rewritten by updates while stored, so
+		// marshal a copy taken under their lock.
+		switch v := value.(type) {
+		case *model.Tunnel:
+			copy := v.Clone()
+			copy.WaitingClient = false
+			value = copy
+		case *model.Host:
+			value = v.Clone()
 		}
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -449,7 +565,7 @@ func writeSyncMap(w *bufio.Writer, m *sync.Map) error {
 	return err
 }
 
-func storeGlobalToFile(m *Glob, filePath string) error {
+func storeGlobalToFile(m *model.Glob, filePath string) error {
 	if m != nil {
 		in, out := rate.GlobalTraffic()
 		m.Lock()
@@ -466,34 +582,29 @@ func storeGlobalToFile(m *Glob, filePath string) error {
 	})
 }
 
-// writeFileAtomic writes the content produced by write into a temporary file
-// next to filePath and renames it over filePath once it is fully synced. On any
-// failure the temporary file is removed and filePath is left untouched.
-func writeFileAtomic(filePath string, write func(w *bufio.Writer) error) (err error) {
-	tmpFilePath := filePath + ".tmp"
-	file, err := os.Create(tmpFilePath)
+// writeFileAtomic streams the content produced by write into an atomic
+// replacement of filePath; on any failure filePath is left untouched.
+func writeFileAtomic(filePath string, write func(w *bufio.Writer) error) error {
+	err := cfgfile.WriteFileFunc(filePath, 0o644, func(w io.Writer) error {
+		bw := bufio.NewWriter(w)
+		if err := write(bw); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
 	if err != nil {
 		return fmt.Errorf("store %s: %w", filePath, err)
 	}
-	defer func() {
-		if err != nil {
-			_ = file.Close()
-			_ = os.Remove(tmpFilePath)
-			err = fmt.Errorf("store %s: %w", filePath, err)
-		}
-	}()
-	writer := bufio.NewWriter(file)
-	if err = write(writer); err != nil {
+	return nil
+}
+
+// connDataSeq separates the records of the old JSON files.
+const connDataSeq = "*#*"
+
+// unmarshalHost reads a stored host entry (see model.MigrateHost).
+func unmarshalHost(raw []byte, h *model.Host) error {
+	if err := json.Unmarshal(raw, h); err != nil {
 		return err
 	}
-	if err = writer.Flush(); err != nil {
-		return err
-	}
-	if err = file.Sync(); err != nil {
-		return err
-	}
-	if err = file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpFilePath, filePath)
+	return model.MigrateHost(raw, h)
 }

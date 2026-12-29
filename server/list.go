@@ -4,51 +4,44 @@ import (
 	"math"
 	"sort"
 
-	"github.com/djylb/nps/lib/common"
 	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+	"github.com/djylb/nps/lib/textutil"
 )
 
-func taskRunning(t *file.Tunnel) bool {
-	t.RLock()
-	defer t.RUnlock()
-	return t.RunStatus
-}
-
-func clientConnected(c *file.Client) bool {
-	c.RLock()
-	defer c.RUnlock()
-	return c.IsConnect
-}
-
-func GetTunnel(start, length int, typeVal string, clientId int, search string, sortField string, order string) ([]*file.Tunnel, int) {
-	allList := make([]*file.Tunnel, 0) //store all Tunnel
-	list := make([]*file.Tunnel, 0)
+// ListTunnels returns a page of the tasks that match, and how many match.
+func (s *Server) ListTunnels(start, length int, typeVal string, clientId int, search string, sortField string, order string) ([]*model.Tunnel, int) {
+	if typeVal == model.ModeService {
+		return s.listServices(start, length, clientId)
+	}
+	allList := make([]*model.Tunnel, 0) //store all Tunnel
+	list := make([]*model.Tunnel, 0)
+	views := make(map[*model.Tunnel]model.TunnelView) // settings as read when listed, so sorting and searching see one state
 	originLength := length
 	var cnt int
-	taskClients := make(map[*file.Tunnel]*file.Client)
 
-	keys := file.GetMapKeys(&file.GetDb().JsonDb.Tasks, false, "", "")
+	keys := file.GetMapKeys(&s.db.JsonDb.Tasks, false, "", "")
 
 	// get all Tunnel and filter
 	for _, key := range keys {
-		if value, ok := file.GetDb().JsonDb.Tasks.Load(key); ok {
-			v, ok := value.(*file.Tunnel)
-			if !ok || v == nil || v.Target == nil {
+		if value, ok := s.db.JsonDb.Tasks.Load(key); ok {
+			v, ok := value.(*model.Tunnel)
+			if !ok || v == nil || v.Client == nil {
 				continue
 			}
-			client := v.ClientSnapshot()
-			if client == nil {
+			view := v.View()
+			if view.Target == nil {
 				continue
 			}
-			if (typeVal != "" && v.Mode != typeVal || (clientId != 0 && client.Id != clientId)) || (typeVal == "" && clientId != client.Id) {
+			if (typeVal != "" && view.Mode != typeVal || (clientId != 0 && v.Client.Id != clientId)) || (typeVal == "" && clientId != v.Client.Id) {
 				continue
 			}
 			allList = append(allList, v)
-			taskClients[v] = client
+			views[v] = view
 		}
 	}
 
-	fv := flowSnapshots(allList, func(t *file.Tunnel) *file.Flow { return t.Flow })
+	fv := flowSnapshots(allList, func(t *model.Tunnel) *model.Flow { return t.Flow })
 
 	// sort by field, asc or desc
 	switch sortField {
@@ -64,30 +57,30 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 	case "Client.Id":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].Id < taskClients[allList[j]].Id })
+			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.Id < allList[j].Client.Id })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].Id > taskClients[allList[j]].Id })
+			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.Id > allList[j].Client.Id })
 		}
 
 	case "Remark":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Remark < allList[j].Remark })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Remark < views[allList[j]].Remark })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Remark > allList[j].Remark })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Remark > views[allList[j]].Remark })
 		}
 
 	case "Client.VerifyKey":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].VerifyKey < taskClients[allList[j]].VerifyKey })
+			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.VerifyKey < allList[j].Client.VerifyKey })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return taskClients[allList[i]].VerifyKey > taskClients[allList[j]].VerifyKey })
+			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.VerifyKey > allList[j].Client.VerifyKey })
 		}
 
 	case "Target.TargetStr":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Target.TargetStr < allList[j].Target.TargetStr })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Target.TargetStr < views[allList[j]].Target.TargetStr })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Target.TargetStr > allList[j].Target.TargetStr })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Target.TargetStr > views[allList[j]].Target.TargetStr })
 		}
 
 	case "Port":
@@ -99,37 +92,37 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 	case "Mode":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Mode < allList[j].Mode })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Mode < views[allList[j]].Mode })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Mode > allList[j].Mode })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Mode > views[allList[j]].Mode })
 		}
 
 	case "TargetType":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].TargetType < allList[j].TargetType })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].TargetType < views[allList[j]].TargetType })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].TargetType > allList[j].TargetType })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].TargetType > views[allList[j]].TargetType })
 		}
 
 	case "Password":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Password < allList[j].Password })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Password < views[allList[j]].Password })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Password > allList[j].Password })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Password > views[allList[j]].Password })
 		}
 
 	case "HttpProxy":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].HttpProxy && !allList[j].HttpProxy })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].HttpProxy && !views[allList[j]].HttpProxy })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return !allList[i].HttpProxy && allList[j].HttpProxy })
+			sort.SliceStable(allList, func(i, j int) bool { return !views[allList[i]].HttpProxy && views[allList[j]].HttpProxy })
 		}
 
 	case "Socks5Proxy":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Socks5Proxy && !allList[j].Socks5Proxy })
+			sort.SliceStable(allList, func(i, j int) bool { return views[allList[i]].Socks5Proxy && !views[allList[j]].Socks5Proxy })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return !allList[i].Socks5Proxy && allList[j].Socks5Proxy })
+			sort.SliceStable(allList, func(i, j int) bool { return !views[allList[i]].Socks5Proxy && views[allList[j]].Socks5Proxy })
 		}
 
 	case "NowConn":
@@ -167,7 +160,7 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 	case "FlowRemain":
 		asc := order == "asc"
 		const mb = int64(1024 * 1024)
-		rem := func(f file.FlowValues) int64 {
+		rem := func(f model.FlowValues) int64 {
 			if f.FlowLimit == 0 {
 				if asc {
 					return math.MaxInt64
@@ -213,53 +206,43 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 
 	case "RunStatus":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool { return taskRunning(allList[i]) && !taskRunning(allList[j]) })
+			sort.SliceStable(allList, func(i, j int) bool { return allList[i].RunStatus && !allList[j].RunStatus })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool { return !taskRunning(allList[i]) && taskRunning(allList[j]) })
+			sort.SliceStable(allList, func(i, j int) bool { return !allList[i].RunStatus && allList[j].RunStatus })
 		}
 
 	case "Client.IsConnect":
 		if order == "asc" {
-			sort.SliceStable(allList, func(i, j int) bool {
-				return clientConnected(taskClients[allList[i]]) && !clientConnected(taskClients[allList[j]])
-			})
+			sort.SliceStable(allList, func(i, j int) bool { return allList[i].Client.IsConnect && !allList[j].Client.IsConnect })
 		} else {
-			sort.SliceStable(allList, func(i, j int) bool {
-				return !clientConnected(taskClients[allList[i]]) && clientConnected(taskClients[allList[j]])
-			})
+			sort.SliceStable(allList, func(i, j int) bool { return !allList[i].Client.IsConnect && allList[j].Client.IsConnect })
 		}
 	}
 
-	searchInt := common.GetIntNoErrByStr(search)
+	searchInt := textutil.GetIntNoErrByStr(search)
 
 	// search + paging
 	for _, v := range allList {
 		if search != "" &&
 			v.Id != searchInt &&
 			v.Port != searchInt &&
-			!common.ContainsFold(v.Password, search) &&
-			!common.ContainsFold(v.Remark, search) &&
-			!common.ContainsFold(v.Target.TargetStr, search) {
+			!textutil.ContainsFold(views[v].Password, search) &&
+			!textutil.ContainsFold(views[v].Remark, search) &&
+			!textutil.ContainsFold(views[v].Target.TargetStr, search) {
 			continue
 		}
 
 		cnt++
 
-		client := taskClients[v]
+		client := v.ClientSnapshot()
 		client.Lock()
-		if _, ok := Bridge.Client.Load(client.Id); ok {
-			client.IsConnect = true
-		} else {
-			client.IsConnect = false
-		}
+		client.IsConnect = s.bridge.Connected(client.Id)
 		client.Unlock()
-
-		if file.ClusterOwns(v.Node) {
+		if s.db.JsonDb.ClusterOwns(v.Node) {
 			v.Lock()
-			_, v.RunStatus = RunList.Load(v.Id)
+			_, v.RunStatus = s.tasks.Load(v.Id)
 			v.Unlock()
 		}
-
 		if start--; start < 0 {
 			if originLength == 0 {
 				list = append(list, v)
@@ -272,21 +255,33 @@ func GetTunnel(start, length int, typeVal string, clientId int, search string, s
 	return list, cnt
 }
 
-// GetHostList get client list
-func GetHostList(start, length, clientId int, search, sortField, order string) (list []*file.Host, cnt int) {
+// ListHosts returns a page of the domain entries that match, and how many match.
+func (s *Server) ListHosts(start, length, clientId int, search, sortField, order string) (list []*model.Host, cnt int) {
 	// all the matching hosts are sorted before a page is taken
-	list, cnt = file.GetDb().GetHost(0, 0, clientId, search)
-	hostClients := make(map[*file.Host]*file.Client, len(list))
-	for _, host := range list {
-		hostClients[host] = host.ClientSnapshot()
-	}
+	list, cnt = s.db.GetHost(0, 0, clientId, search)
 	defer func() { list = page(list, start, length) }()
-	fv := flowSnapshots(list, func(h *file.Host) *file.Flow { return h.Flow })
+	fv := flowSnapshots(list, func(h *model.Host) *model.Flow { return h.Flow })
+	views := make(map[*model.Host]model.HostView, len(list)) // settings as read when listed, so sorting sees one state
+	for _, h := range list {
+		views[h] = h.View()
+	}
 
 	// sort by field, asc or desc
 	switch sortField {
 	case "speed", "upload_rate", "download_rate", "Speed", "UploadRate", "DownloadRate":
 		sortCurrentRates(list, sortField, order)
+
+	case "route":
+		// grouped by host name, each group in its effective order
+		ranks := s.db.RouteViews(list)
+		desc := order == "desc"
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := model.NormalizeHostName(list[i].Host), model.NormalizeHostName(list[j].Host)
+			if a != b {
+				return (a < b) != desc
+			}
+			return ranks[list[i].Id].Rank < ranks[list[j].Id].Rank
+		})
 
 	case "Id":
 		if order == "asc" {
@@ -297,23 +292,23 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 
 	case "Client.Id":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].Id < hostClients[list[j]].Id })
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.Id < list[j].Client.Id })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].Id > hostClients[list[j]].Id })
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.Id > list[j].Client.Id })
 		}
 
 	case "Remark":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Remark < list[j].Remark })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].Remark < views[list[j]].Remark })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Remark > list[j].Remark })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].Remark > views[list[j]].Remark })
 		}
 
 	case "Client.VerifyKey":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].VerifyKey < hostClients[list[j]].VerifyKey })
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.VerifyKey < list[j].Client.VerifyKey })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return hostClients[list[i]].VerifyKey > hostClients[list[j]].VerifyKey })
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.VerifyKey > list[j].Client.VerifyKey })
 		}
 
 	case "Host":
@@ -332,16 +327,16 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 
 	case "TargetIsHttps":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].TargetIsHttps && !list[j].TargetIsHttps })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].TargetIsHttps && !views[list[j]].TargetIsHttps })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].TargetIsHttps && list[j].TargetIsHttps })
+			sort.SliceStable(list, func(i, j int) bool { return !views[list[i]].TargetIsHttps && views[list[j]].TargetIsHttps })
 		}
 
 	case "Target.TargetStr":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Target.TargetStr < list[j].Target.TargetStr })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].Target.TargetStr < views[list[j]].Target.TargetStr })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].Target.TargetStr > list[j].Target.TargetStr })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].Target.TargetStr > views[list[j]].Target.TargetStr })
 		}
 
 	case "Location":
@@ -351,53 +346,53 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 			sort.SliceStable(list, func(i, j int) bool { return list[i].Location > list[j].Location })
 		}
 
-	case "PathRewrite":
+	case "PathTemplate":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].PathRewrite < list[j].PathRewrite })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].PathTemplate < views[list[j]].PathTemplate })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].PathRewrite > list[j].PathRewrite })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].PathTemplate > views[list[j]].PathTemplate })
 		}
 
 	case "CertType":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].CertType < list[j].CertType })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].CertType < views[list[j]].CertType })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].CertType > list[j].CertType })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].CertType > views[list[j]].CertType })
 		}
 
 	case "AutoSSL":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].AutoSSL && !list[j].AutoSSL })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].AutoSSL && !views[list[j]].AutoSSL })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].AutoSSL && list[j].AutoSSL })
+			sort.SliceStable(list, func(i, j int) bool { return !views[list[i]].AutoSSL && views[list[j]].AutoSSL })
 		}
 
 	case "AutoHttps":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].AutoHttps && !list[j].AutoHttps })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].AutoHttps && !views[list[j]].AutoHttps })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].AutoHttps && list[j].AutoHttps })
+			sort.SliceStable(list, func(i, j int) bool { return !views[list[i]].AutoHttps && views[list[j]].AutoHttps })
 		}
 
 	case "AutoCORS":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].AutoCORS && !list[j].AutoCORS })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].AutoCORS && !views[list[j]].AutoCORS })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].AutoCORS && list[j].AutoCORS })
+			sort.SliceStable(list, func(i, j int) bool { return !views[list[i]].AutoCORS && views[list[j]].AutoCORS })
 		}
 
 	case "CompatMode":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].CompatMode && !list[j].CompatMode })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].CompatMode && !views[list[j]].CompatMode })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].CompatMode && list[j].CompatMode })
+			sort.SliceStable(list, func(i, j int) bool { return !views[list[i]].CompatMode && views[list[j]].CompatMode })
 		}
 
 	case "HttpsJustProxy":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].HttpsJustProxy && !list[j].HttpsJustProxy })
+			sort.SliceStable(list, func(i, j int) bool { return views[list[i]].HttpsJustProxy && !views[list[j]].HttpsJustProxy })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool { return !list[i].HttpsJustProxy && list[j].HttpsJustProxy })
+			sort.SliceStable(list, func(i, j int) bool { return !views[list[i]].HttpsJustProxy && views[list[j]].HttpsJustProxy })
 		}
 
 	case "TlsOffload":
@@ -442,7 +437,7 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 	case "FlowRemain":
 		asc := order == "asc"
 		const mb = int64(1024 * 1024)
-		rem := func(f file.FlowValues) int64 {
+		rem := func(f model.FlowValues) int64 {
 			if f.FlowLimit == 0 {
 				if asc {
 					return math.MaxInt64
@@ -481,32 +476,28 @@ func GetHostList(start, length, clientId int, search, sortField, order string) (
 
 	case "IsClose":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool { return list[i].IsClose && !list[j].IsClose })
-		} else {
 			sort.SliceStable(list, func(i, j int) bool { return !list[i].IsClose && list[j].IsClose })
+		} else {
+			sort.SliceStable(list, func(i, j int) bool { return list[i].IsClose && !list[j].IsClose })
 		}
 
 	case "Client.IsConnect":
 		if order == "asc" {
-			sort.SliceStable(list, func(i, j int) bool {
-				return clientConnected(hostClients[list[i]]) && !clientConnected(hostClients[list[j]])
-			})
+			sort.SliceStable(list, func(i, j int) bool { return list[i].Client.IsConnect && !list[j].Client.IsConnect })
 		} else {
-			sort.SliceStable(list, func(i, j int) bool {
-				return !clientConnected(hostClients[list[i]]) && clientConnected(hostClients[list[j]])
-			})
+			sort.SliceStable(list, func(i, j int) bool { return !list[i].Client.IsConnect && list[j].Client.IsConnect })
 		}
 	}
 
 	return
 }
 
-// GetClientList get client list
-func GetClientList(start, length int, search, sortField, order string, clientId int) (list []*file.Client, cnt int) {
+// ListClients returns a page of the clients that match, and how many match.
+func (s *Server) ListClients(start, length int, search, sortField, order string, clientId int) (list []*model.Client, cnt int) {
 	// all the matching clients are sorted before a page is taken
-	list, cnt = file.GetDb().GetClientList(0, 0, search, sortField, order, clientId)
+	list, cnt = s.db.GetClientList(0, 0, search, sortField, order, clientId)
 	defer func() { list = page(list, start, length) }()
-	fv := flowSnapshots(list, func(c *file.Client) *file.Flow { return c.Flow })
+	fv := flowSnapshots(list, func(c *model.Client) *model.Flow { return c.Flow })
 
 	// sort by Id, Remark, Port..., asc or desc
 	switch sortField {
@@ -559,7 +550,7 @@ func GetClientList(start, length int, search, sortField, order string, clientId 
 	case "FlowRemain":
 		asc := order == "asc"
 		const mb = int64(1024 * 1024)
-		rem := func(f file.FlowValues) int64 {
+		rem := func(f model.FlowValues) int64 {
 			if f.FlowLimit == 0 {
 				if asc {
 					return math.MaxInt64
@@ -639,14 +630,14 @@ func GetClientList(start, length int, search, sortField, order string, clientId 
 		}
 	}
 
-	dealClientData()
+	s.dealClientData()
 	return
 }
 
 // flowSnapshots takes a snapshot of the flow of every entry of list, so that
 // sorting reads consistent values under no lock; a nil flow reads as zero.
-func flowSnapshots[T any](list []T, flow func(T) *file.Flow) map[*file.Flow]file.FlowValues {
-	fv := make(map[*file.Flow]file.FlowValues, len(list))
+func flowSnapshots[T any](list []T, flow func(T) *model.Flow) map[*model.Flow]model.FlowValues {
+	fv := make(map[*model.Flow]model.FlowValues, len(list))
 	for _, v := range list {
 		if f := flow(v); f != nil {
 			fv[f] = f.Values()
@@ -696,4 +687,28 @@ func sortCurrentRates[T interface{ CurrentRates() (int64, int64) }](rows []T, fi
 	for i, entry := range values {
 		rows[i] = entry.row
 	}
+}
+
+// listServices shows what the connected clients report as rows of the tunnel
+// table: built here each time, stored nowhere.
+func (s *Server) listServices(start, length, clientId int) ([]*model.Tunnel, int) {
+	var rows []*model.Tunnel
+	for _, v := range s.bridge.VirtualServices() {
+		if clientId != 0 && v.Client != clientId {
+			continue
+		}
+		c, err := s.db.GetClient(v.Client)
+		if err != nil {
+			continue
+		}
+		rows = append(rows, &model.Tunnel{Mode: model.ModeService, ServiceKind: v.Kind, ServiceName: v.Name, TargetType: v.Network,
+			Client: c, Flow: new(model.Flow), Remark: v.Name, Target: &model.Target{TargetStr: v.Target}})
+	}
+	total := len(rows)
+	start = min(max(start, 0), total)
+	end := total
+	if length > 0 {
+		end = min(start+length, total)
+	}
+	return rows[start:end], total
 }

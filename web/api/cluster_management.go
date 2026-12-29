@@ -5,8 +5,6 @@ import (
 	"strconv"
 
 	"github.com/djylb/nps/lib/cluster"
-	"github.com/djylb/nps/lib/file"
-	"github.com/djylb/nps/server"
 	webservice "github.com/djylb/nps/web/service"
 )
 
@@ -68,7 +66,7 @@ func respondClusterMutation(c Context, result webservice.MutationResult, err err
 }
 
 func (a *App) deleteClusterObject(c Context, kind string) bool {
-	if !file.ClusterEnabled() {
+	if !a.Services.Backend.ClusterEnabled() {
 		return false
 	}
 	expected := requestExpectedRevision(c)
@@ -76,21 +74,20 @@ func (a *App) deleteClusterObject(c Context, kind string) bool {
 		respondClusterMutationError(c, cluster.ErrConflict)
 		return true
 	}
-	if err := webservice.DeleteClusterObject(kind, requestIntValue(c, "id"), expected); err != nil {
+	if err := a.Services.Backend.DeleteClusterObject(kind, requestIntValue(c, "id"), expected); err != nil {
 		respondClusterMutationError(c, err)
 		return true
 	}
-	resource := map[string]string{"clients": "client", "tasks": "tunnel", "hosts": "host"}[kind]
-	a.Emit(c, Event{Name: resource + ".deleted", Resource: resource, Action: "delete", Fields: map[string]interface{}{"id": requestIntValue(c, "id")}})
+
 	ajax(c, "configuration deletion committed; check owner application status", 1)
 	return true
 }
 
 func (a *App) controlClusterObject(c Context, kind, mode, action string) bool {
-	if !file.ClusterEnabled() {
+	if !a.Services.Backend.ClusterEnabled() {
 		return false
 	}
-	result, err := webservice.ControlClusterObject(kind, requestIntValue(c, "id"), requestExpectedRevision(c), mode, action)
+	result, err := a.Services.Backend.ControlClusterObject(kind, requestIntValue(c, "id"), requestExpectedRevision(c), mode, action)
 	respondClusterMutation(c, result, err)
 	return true
 }
@@ -111,19 +108,19 @@ func respondQueuedCommand(c Context, id int64) {
 	respondClusterMutation(c, webservice.MutationResult{CommandIDs: []int64{id}}, nil)
 }
 func (a *App) ClusterNodes(c Context) {
-	if !file.ClusterEnabled() {
+	if !a.Services.Backend.ClusterEnabled() {
 		c.RespondJSON(200, map[string]any{"enabled": false})
 		return
 	}
-	nodes, err := server.ClusterNodeView()
+	nodes, err := a.Services.Backend.ClusterBackendStore().Nodes()
 	if err != nil {
 		ajax(c, "cluster nodes unavailable", 0)
 		return
 	}
-	c.RespondJSON(200, map[string]any{"enabled": true, "node": file.ClusterNode(), "nodes": nodes})
+	c.RespondJSON(200, map[string]any{"enabled": true, "node": a.Services.Backend.ClusterNode(), "nodes": nodes})
 }
 func (a *App) ClusterCommandStatus(c Context) {
-	if !file.ClusterEnabled() {
+	if !a.Services.Backend.ClusterEnabled() {
 		respondEmpty(c, 404)
 		return
 	}
@@ -132,7 +129,7 @@ func (a *App) ClusterCommandStatus(c Context) {
 		respondEmpty(c, 400)
 		return
 	}
-	cmd, err := file.ClusterBackendStore().GetCommand(id)
+	cmd, err := a.Services.Backend.ClusterBackendStore().GetCommand(id)
 	if err != nil {
 		respondEmpty(c, 404)
 		return
@@ -164,11 +161,11 @@ func (a *App) ClusterCommandStatus(c Context) {
 	c.RespondJSON(200, map[string]any{"status": 1, "command_id": cmd.ID, "node": cmd.Node, "kind": cmd.Kind, "object_id": cmd.ObjectID, "action": cmd.Action, "state": cmd.State, "error": cmd.Error, "updated": cmd.Updated})
 }
 func (a *App) DisconnectClusterClient(c Context) {
-	if !file.ClusterEnabled() {
+	if !a.Services.Backend.ClusterEnabled() {
 		ajax(c, "cluster storage is disabled", 0)
 		return
 	}
-	id, err := webservice.QueueClientCommand(requestIntValue(c, "id"), requestString(c, "node"), "disconnect_client")
+	id, err := a.Services.Backend.QueueClientCommand(requestIntValue(c, "id"), requestString(c, "node"), "disconnect_client")
 	if err != nil {
 		ajax(c, "could not queue client disconnect", 0)
 		return

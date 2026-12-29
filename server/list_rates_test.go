@@ -19,15 +19,15 @@ func (speedTestConn) Close() error                { return nil }
 
 func TestListsSortCurrentRatesBeforePaging(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		loadTestData(t,
+		s := loadTestData(t,
 			`[{"Id":1,"VerifyKey":"a"},{"Id":2,"VerifyKey":"b"},{"Id":3,"VerifyKey":"c"}]`,
 			`[{"Id":1,"Port":1,"Mode":"tcp","Client":{"Id":1}},{"Id":2,"Port":2,"Mode":"tcp","Client":{"Id":2}},{"Id":3,"Port":3,"Mode":"tcp","Client":{"Id":3}}]`,
 			`[{"Id":1,"Host":"a.test","Client":{"Id":1}},{"Id":2,"Host":"b.test","Client":{"Id":2}},{"Id":3,"Host":"c.test","Client":{"Id":3}}]`)
 		for i, profile := range []struct{ upload, download int }{{300, 10}, {100, 400}, {200, 50}} {
-			c, _ := file.GetDb().GetClient(i + 1)
+			c, _ := s.db.GetClient(i + 1)
 			c.Rate = rate.NewRate(0)
-			tunnel, _ := file.GetDb().GetTask(i + 1)
-			host, _ := file.GetDb().GetHostById(i + 1)
+			tunnel, _ := s.db.GetTask(i + 1)
+			host, _ := s.db.GetHostById(i + 1)
 			conn := rate.NewRateConn(speedTestConn{bytes.NewReader(make([]byte, profile.download))}, c.Rate, tunnel.RateLimiter(), host.RateLimiter())
 			if _, err := conn.Write(make([]byte, profile.upload)); err != nil {
 				t.Fatal(err)
@@ -52,36 +52,36 @@ func TestListsSortCurrentRatesBeforePaging(t *testing.T) {
 				if order == "desc" {
 					want[0], want[2] = want[2], want[0]
 				}
-				for offset := 0; offset < 3; offset++ {
-					tunnels, n := GetTunnel(offset, 1, "tcp", 0, "", tc.field, order)
+				for offset := range 3 {
+					tunnels, n := s.ListTunnels(offset, 1, "tcp", 0, "", tc.field, order)
 					if n != 3 || len(tunnels) != 1 || tunnels[0].Id != want[offset] {
 						t.Fatalf("tunnels %s %s offset %d: %+v want %d", tc.field, order, offset, tunnels, want[offset])
 					}
-					hosts, n := GetHostList(offset, 1, 0, "", tc.field, order)
+					hosts, n := s.ListHosts(offset, 1, 0, "", tc.field, order)
 					if n != 3 || len(hosts) != 1 || hosts[0].Id != want[offset] {
 						t.Fatalf("hosts %s %s offset %d want %d", tc.field, order, offset, want[offset])
 					}
-					clients, n := GetClientList(offset, 1, "", tc.field, order, 0)
+					clients, n := s.ListClients(offset, 1, "", tc.field, order, 0)
 					if n != 3 || len(clients) != 1 || clients[0].Id != want[offset] {
 						t.Fatalf("clients %s %s offset %d want %d; got %+v", tc.field, order, offset, want[offset], clients)
 					}
-					clients, n = file.GetDb().GetClientList(offset, 1, "", tc.field, order, 0)
+					clients, n = s.db.GetClientList(offset, 1, "", tc.field, order, 0)
 					if n != 3 || len(clients) != 1 || clients[0].Id != want[offset] {
 						t.Fatalf("db clients %s %s offset %d want %d", tc.field, order, offset, want[offset])
 					}
 				}
-				keys := file.GetMapKeys(&file.GetDb().JsonDb.Clients, true, tc.field, order)
+				keys := file.GetMapKeys(&s.db.JsonDb.Clients, true, tc.field, order)
 				if !reflect.DeepEqual(keys, want) {
 					t.Fatalf("visibility sort %s %s: %v want %v", tc.field, order, keys, want)
 				}
 			}
 		}
 		// Client scope and search still filter before pagination.
-		hosts, n := GetHostList(0, 1, 2, "b.test", "upload_rate", "desc")
+		hosts, n := s.ListHosts(0, 1, 2, "b.test", "upload_rate", "desc")
 		if n != 1 || len(hosts) != 1 || hosts[0].Id != 2 {
 			t.Fatal("host scope/search changed")
 		}
-		tunnels, n := GetTunnel(0, 1, "tcp", 2, "", "speed", "desc")
+		tunnels, n := s.ListTunnels(0, 1, "tcp", 2, "", "speed", "desc")
 		if n != 1 || len(tunnels) != 1 || tunnels[0].Id != 2 {
 			t.Fatal("tunnel scope changed")
 		}

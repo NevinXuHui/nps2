@@ -12,11 +12,9 @@ import (
 )
 
 func TestWaitingClientRuntimeRoundTrip(t *testing.T) {
-	GetDb()
+
 	db, backend := clusterTestState(t)
-	old := Db
-	Db = &DbUtils{JsonDb: db}
-	t.Cleanup(func() { Db = old })
+
 	task := &Tunnel{}
 	if err := json.Unmarshal([]byte(`{"Id":1,"Node":"a","Client":{"Id":1},"Status":true,"WaitingClient":true,"Revision":9}`), task); err != nil {
 		t.Fatal(err)
@@ -61,8 +59,8 @@ func TestWaitingClientRuntimeRoundTrip(t *testing.T) {
 	}
 	remote := &Tunnel{Id: 2, Node: "b"}
 	db.Tasks.Store(2, remote)
-	clusterState.backend = &reviewRuntimeBackend{testClusterBackend: backend, rows: []cluster.Runtime{{Kind: "tasks", ID: 2, Node: "b", Updated: time.Now(), Data: []byte(`{"WaitingClient":true,"AppliedRevision":9}`)}}}
-	if err := ClusterRefreshRuntime(); err != nil {
+	db.clusterState.backend = &reviewRuntimeBackend{testClusterBackend: backend, rows: []cluster.Runtime{{Kind: "tasks", ID: 2, Node: "b", Updated: time.Now(), Data: []byte(`{"WaitingClient":true,"AppliedRevision":9}`)}}}
+	if err := db.ClusterRefreshRuntime(); err != nil {
 		t.Fatal(err)
 	}
 	b, _ = json.Marshal(remote.Clone())

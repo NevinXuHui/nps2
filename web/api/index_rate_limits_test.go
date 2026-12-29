@@ -6,7 +6,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/djylb/nps/lib/file"
+	"github.com/djylb/nps/lib/model"
+
 	"github.com/djylb/nps/lib/servercfg"
 	webservice "github.com/djylb/nps/web/service"
 )
@@ -20,7 +21,7 @@ type rateInputContext struct {
 func (c rateInputContext) String(k string) string     { return c.values[k] }
 func (c rateInputContext) Int(k string, _ ...int) int { v, _ := strconv.Atoi(c.values[k]); return v }
 func (c rateInputContext) Bool(string, ...bool) bool  { return false }
-func (c rateInputContext) SessionValue(k string) interface{} {
+func (c rateInputContext) SessionValue(k string) any {
 	if k == "isAdmin" {
 		return c.admin
 	}
@@ -34,28 +35,26 @@ func TestIndexRateLimitInputsAndFeaturePolicy(t *testing.T) {
 		for _, admin := range []bool{false, true} {
 			cfg := &servercfg.Snapshot{Feature: servercfg.FeatureConfig{AllowRateLimit: enabled}}
 			c := rateInputContext{admin: admin, values: map[string]string{"upload_limit": "123", "download_limit": "-45"}}
-			inputs := []interface{}{addTunnelInput(c, cfg), editTunnelInput(c, cfg), addHostInput(c, cfg), editHostInput(c, cfg)}
-			for _, input := range inputs {
-				v := reflect.ValueOf(input)
-				if v.FieldByName("UploadLimit").Int() != 123 || v.FieldByName("DownloadLimit").Int() != -45 {
-					t.Fatalf("%T: limits not parsed", input)
-				}
-				if v.FieldByName("IsAdmin").Bool() != admin {
-					t.Fatalf("%T: admin changed", input)
-				}
+			ti, hi := tunnelInput(c, cfg), hostInput(c, cfg)
+			// Negative limits are stored as zero.
+			if ti.Tunnel.UploadLimit != 123 || ti.Tunnel.DownloadLimit != 0 || hi.Host.UploadLimit != 123 || hi.Host.DownloadLimit != 0 {
+				t.Fatal("limits not parsed")
+			}
+			if ti.IsAdmin != admin || hi.IsAdmin != admin {
+				t.Fatal("admin changed")
 			}
 		}
 	}
 }
 
-func assertRateJSON(t *testing.T, original, wrapped interface{}, upload, download int64) {
+func assertRateJSON(t *testing.T, original, wrapped any, upload, download int64) {
 	t.Helper()
-	decode := func(v interface{}) map[string]interface{} {
+	decode := func(v any) map[string]any {
 		b, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var m map[string]interface{}
+		var m map[string]any
 		if err = json.Unmarshal(b, &m); err != nil {
 			t.Fatal(err)
 		}
@@ -78,12 +77,12 @@ func assertRateJSON(t *testing.T, original, wrapped interface{}, upload, downloa
 }
 
 func TestIndexRateRowsPreserveJSON(t *testing.T) {
-	tunnel := &file.Tunnel{Id: 7, Remark: "tunnel", Port: 1234, Flow: &file.Flow{}}
-	host := &file.Host{Id: 8, Host: "example.com", Remark: "host", Flow: &file.Flow{}}
+	tunnel := &model.Tunnel{Id: 7, Remark: "tunnel", Port: 1234, Flow: &model.Flow{}}
+	host := &model.Host{Id: 8, Host: "example.com", Remark: "host", Flow: &model.Flow{}}
 	tunnel.SetRateLimits(12, 34)
 	host.SetRateLimits(56, 78)
-	tr := tunnelRateRows([]*file.Tunnel{tunnel, nil})
-	hr := hostRateRows([]*file.Host{host, nil})
+	tr := tunnelRateRows([]*model.Tunnel{tunnel, nil})
+	hr := hostRateRows([]*model.Host{host, nil})
 	u, d := tunnel.CurrentRates()
 	assertRateJSON(t, tunnel, tr[0], u, d)
 	u, d = host.CurrentRates()
@@ -94,7 +93,7 @@ func TestIndexRateRowsPreserveJSON(t *testing.T) {
 	if tunnelRateRows(nil) != nil || hostRateRows(nil) != nil {
 		t.Fatal("nil slice changed")
 	}
-	if len(tunnelRateRows([]*file.Tunnel{})) != 0 || len(hostRateRows([]*file.Host{})) != 0 {
+	if len(tunnelRateRows([]*model.Tunnel{})) != 0 || len(hostRateRows([]*model.Host{})) != 0 {
 		t.Fatal("empty slice changed")
 	}
 	// Nonzero values must serialize without unit conversion or truncation.
@@ -134,24 +133,24 @@ func TestIndexRateLimitActionsRetainPermissions(t *testing.T) {
 
 type rateResponseContext struct {
 	rateInputContext
-	response interface{}
+	response any
 }
 
-func (c *rateResponseContext) RespondJSON(_ int, v interface{}) { c.response = v }
+func (c *rateResponseContext) RespondJSON(_ int, v any) { c.response = v }
 
 type rateListService struct {
 	webservice.IndexService
-	tunnel    *file.Tunnel
-	host      *file.Host
+	tunnel    *model.Tunnel
+	host      *model.Host
 	clearID   int
 	clearMode string
 }
 
-func (s *rateListService) ListTunnels(webservice.TunnelListInput) ([]*file.Tunnel, int) {
-	return []*file.Tunnel{s.tunnel}, 17
+func (s *rateListService) ListTunnels(webservice.TunnelListInput) ([]*model.Tunnel, int) {
+	return []*model.Tunnel{s.tunnel}, 17
 }
-func (s *rateListService) ListHosts(webservice.HostListInput) ([]*file.Host, int) {
-	return []*file.Host{s.host}, 18
+func (s *rateListService) ListHosts(webservice.HostListInput) ([]*model.Host, int) {
+	return []*model.Host{s.host}, 18
 }
 func (s *rateListService) ClearTunnel(id int, mode string) error {
 	s.clearID = id
@@ -165,16 +164,16 @@ func (s *rateListService) ClearHost(id int, mode string) error {
 }
 
 func TestIndexRateListHandlers(t *testing.T) {
-	s := &rateListService{tunnel: &file.Tunnel{Id: 7, Remark: "tunnel"}, host: &file.Host{Id: 8, Host: "example.com"}}
+	s := &rateListService{tunnel: &model.Tunnel{Id: 7, Remark: "tunnel"}, host: &model.Host{Id: 8, Host: "example.com"}}
 	app := &App{Services: webservice.Services{Index: s}}
-	c := &rateResponseContext{rateInputContext: rateInputContext{values: map[string]string{}}}
+	c := &rateResponseContext{values: map[string]string{}}
 	app.GetTunnel(c)
 	table := c.response.(TableResponse)
 	if table.Total != 17 {
 		t.Fatalf("total=%d", table.Total)
 	}
 	rows := table.Rows.([]*tunnelRateRow)
-	if len(rows) != 1 || rows[0].Tunnel != s.tunnel {
+	if len(rows) != 1 || rows[0].Id != s.tunnel.Id || rows[0].Remark != s.tunnel.Remark {
 		t.Fatal("tunnel fields changed")
 	}
 	u, d := s.tunnel.CurrentRates()
@@ -185,7 +184,7 @@ func TestIndexRateListHandlers(t *testing.T) {
 		t.Fatalf("total=%d", table.Total)
 	}
 	hosts := table.Rows.([]*hostRateRow)
-	if len(hosts) != 1 || hosts[0].Host != s.host {
+	if len(hosts) != 1 || hosts[0].Id != s.host.Id || hosts[0].Host.Host != s.host.Host {
 		t.Fatal("host fields changed")
 	}
 	u, d = s.host.CurrentRates()
@@ -197,7 +196,7 @@ func TestIndexRateClearHandlers(t *testing.T) {
 	app := &App{Services: webservice.Services{Index: s}}
 	for _, mode := range []string{"upload_limit", "download_limit"} {
 		for _, handler := range []func(Context){app.ClearTunnel, app.ClearHost} {
-			c := &rateResponseContext{rateInputContext: rateInputContext{values: map[string]string{"id": "42", "mode": mode}}}
+			c := &rateResponseContext{values: map[string]string{"id": "42", "mode": mode}}
 			handler(c)
 			if s.clearID != 42 || s.clearMode != mode {
 				t.Fatalf("clear=%d,%s", s.clearID, s.clearMode)
@@ -212,23 +211,23 @@ func TestIndexRateClearHandlers(t *testing.T) {
 // Existing consumers decode rows directly into file models. Extra speed fields
 // must remain additive, including when the measured speed is zero.
 func TestIndexRateTableLegacyJSONCompatibility(t *testing.T) {
-	tunnel := &file.Tunnel{Id: 7, Mode: "tcp", Port: 1234, Remark: "legacy tunnel", Client: &file.Client{Id: 3}, Target: &file.Target{TargetStr: "127.0.0.1:80"}, Flow: &file.Flow{InletFlow: 123, ExportFlow: 456}}
-	host := &file.Host{Id: 8, Host: "example.com", Location: "/api", Remark: "legacy host", Client: &file.Client{Id: 3}, Target: &file.Target{TargetStr: "127.0.0.1:81"}, Flow: &file.Flow{InletFlow: 789, ExportFlow: 321}}
+	tunnel := &model.Tunnel{Id: 7, Mode: "tcp", Port: 1234, Remark: "legacy tunnel", Client: &model.Client{Id: 3}, Target: &model.Target{TargetStr: "127.0.0.1:80"}, Flow: &model.Flow{InletFlow: 123, ExportFlow: 456}}
+	host := &model.Host{Id: 8, Host: "example.com", Location: "/api", Remark: "legacy host", Client: &model.Client{Id: 3}, Target: &model.Target{TargetStr: "127.0.0.1:81"}, Flow: &model.Flow{InletFlow: 789, ExportFlow: 321}}
 	tunnel.SetRateLimits(12, 34)
 	host.SetRateLimits(56, 78)
 	for _, tc := range []struct {
 		name     string
-		rows     interface{}
-		original interface{}
-		legacy   interface{}
+		rows     any
+		original any
+		legacy   any
 	}{
-		{"tunnel", tunnelRateRows([]*file.Tunnel{tunnel}), tunnel, new(struct {
-			Rows  []*file.Tunnel `json:"rows"`
-			Total int            `json:"total"`
+		{"tunnel", tunnelRateRows([]*model.Tunnel{tunnel}), tunnel, new(struct {
+			Rows  []*model.Tunnel `json:"rows"`
+			Total int             `json:"total"`
 		})},
-		{"host", hostRateRows([]*file.Host{host}), host, new(struct {
-			Rows  []*file.Host `json:"rows"`
-			Total int          `json:"total"`
+		{"host", hostRateRows([]*model.Host{host}), host, new(struct {
+			Rows  []*model.Host `json:"rows"`
+			Total int           `json:"total"`
 		})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

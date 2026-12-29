@@ -1,8 +1,8 @@
 package service
 
 import (
+	"context"
 	"errors"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -12,6 +12,7 @@ import (
 	"github.com/djylb/nps/lib/file"
 	"github.com/djylb/nps/lib/install"
 	"github.com/djylb/nps/lib/ipreg"
+	"github.com/djylb/nps/lib/netaddr"
 	"github.com/djylb/nps/lib/servercfg"
 	"github.com/djylb/nps/server"
 	"github.com/djylb/nps/server/connection"
@@ -20,9 +21,14 @@ import (
 type SystemInfo struct {
 	Version string
 	Year    int
-	// CanUpdate tells whether the server can be updated from the web to a
-	// newer release.
+	// CanUpdate tells whether the server can update itself from the web;
+	// the update checks for a newer release when it runs.
 	CanUpdate bool
+	// UpdateAvailable tells that a newer release is known already.
+	UpdateAvailable bool
+	// ShapingConfigured tells that a shaping source is configured; the pages
+	// show nothing about shaping otherwise.
+	ShapingConfigured bool
 }
 
 type BridgeTransport struct {
@@ -57,35 +63,51 @@ type SystemService interface {
 	UpdateServer() (string, error)
 	// GeoDataStatus describes the geodata files of the access lists.
 	GeoDataStatus() GeoDataStatus
-	// UpdateGeoData downloads the latest geodata files and applies them.
-	UpdateGeoData() (GeoDataStatus, error)
+	// UpdateGeoData downloads the latest release of the geodata file called
+	// name, geoip, geosite or asn, or of geoip and the files present when name is
+	// empty, and applies it.
+	UpdateGeoData(name string) (GeoDataStatus, error)
+	// ReloadConfig reloads the config file into the running server and
+	// reports what took effect, what needs a restart and what failed.
+	ReloadConfig() servercfg.Report
+	// ReloadShaping fetches or reads the shaping bundle now and returns the
+	// state of its source after it; the error is that of the reload.
+	ReloadShaping(context.Context) (map[string]any, error)
 }
 
 // GeoDataStatus describes the geodata files of the access lists.
 type GeoDataStatus struct {
-	// Version is the release the files come from, "" when unknown.
-	Version     string
-	CityVersion string
-	Files       []GeoFileStatus
+	Files []GeoFileStatus
 }
 
 // GeoFileStatus describes one geodata file.
 type GeoFileStatus struct {
-	Name    string
-	Path    string
+	Name string
+	Path string
+	// Version is the release the file comes from, "" when unknown.
+	Version string
 	Exists  bool
 	Size    int64
 	ModTime string
 }
 
-type DefaultSystemService struct{}
+// DefaultSystemService serves the system information of Runtime, the running
+// server; a nil Runtime runs nothing and cannot be updated.
+type DefaultSystemService struct {
+	Runtime Runtime
+}
 
-func (DefaultSystemService) Info() SystemInfo {
+func (s DefaultSystemService) canUpdate() bool {
+	return s.Runtime != nil && s.Runtime.CanUpdateSelf()
+}
+
+func (s DefaultSystemService) Info() SystemInfo {
 	return SystemInfo{
-		Version: server.GetVersion(),
-		Year:    server.GetCurrentYear(),
-		// the update button only appears when a newer release exists
-		CanUpdate: server.CanUpdateSelf() && install.UpdateAvailable(),
+		Version:           server.GetVersion(),
+		Year:              server.GetCurrentYear(),
+		CanUpdate:         s.canUpdate(),
+		UpdateAvailable:   s.canUpdate() && install.UpdateAvailable(),
+		ShapingConfigured: s.Runtime != nil && s.Runtime.ShapingConfigured(),
 	}
 }
 
@@ -100,39 +122,54 @@ func (DefaultSystemService) BridgeDisplay(cfg *servercfg.Snapshot, host string) 
 	if cfg.Network.BridgePath != "" {
 		display.Path = cfg.Bridge.Display.Path
 	}
-	display.TCP = newBridgeTransport(cfg.Bridge.Display.TCP.Show, "tcp", primary.IP, cfg.Bridge.Display.TCP.IP, strconv.Itoa(connection.BridgeTcpPort), cfg.Bridge.Display.TCP.Port, "", false)
-	display.KCP = newBridgeTransport(cfg.Bridge.Display.KCP.Show, "kcp", primary.IP, cfg.Bridge.Display.KCP.IP, strconv.Itoa(connection.BridgeKcpPort), cfg.Bridge.Display.KCP.Port, "", false)
-	display.TLS = newBridgeTransport(cfg.Bridge.Display.TLS.Show, "tls", primary.IP, cfg.Bridge.Display.TLS.IP, strconv.Itoa(connection.BridgeTlsPort), cfg.Bridge.Display.TLS.Port, "", false)
-	display.QUIC = newBridgeTransport(cfg.Bridge.Display.QUIC.Show, "quic", primary.IP, cfg.Bridge.Display.QUIC.IP, strconv.Itoa(connection.BridgeQuicPort), cfg.Bridge.Display.QUIC.Port, "", false)
+	display.TCP = newBridgeTransport(cfg.Bridge.Display.TCP.Show, "tcp", primary.IP, cfg.Bridge.Display.TCP.IP, strconv.Itoa(connection.Network().BridgeTCPPort), cfg.Bridge.Display.TCP.Port, "", false)
+	display.KCP = newBridgeTransport(cfg.Bridge.Display.KCP.Show, "kcp", primary.IP, cfg.Bridge.Display.KCP.IP, strconv.Itoa(connection.Network().BridgeKCPPort), cfg.Bridge.Display.KCP.Port, "", false)
+	display.TLS = newBridgeTransport(cfg.Bridge.Display.TLS.Show, "tls", primary.IP, cfg.Bridge.Display.TLS.IP, strconv.Itoa(connection.Network().BridgeTLSPort), cfg.Bridge.Display.TLS.Port, "", false)
+	display.QUIC = newBridgeTransport(cfg.Bridge.Display.QUIC.Show, "quic", primary.IP, cfg.Bridge.Display.QUIC.IP, strconv.Itoa(connection.Network().BridgeQUICPort), cfg.Bridge.Display.QUIC.Port, "", false)
 	display.QUIC.ALPN = defaultString(cfg.Bridge.Display.QUIC.ALPN, defaultQuicALPN())
 	if display.QUIC.Enabled && display.QUIC.ALPN != "" && display.QUIC.ALPN != "nps" {
 		display.QUIC.Addr += "/" + display.QUIC.ALPN
 	}
-	display.WS = newBridgeTransport(cfg.Bridge.Display.WS.Show, "ws", primary.IP, cfg.Bridge.Display.WS.IP, strconv.Itoa(connection.BridgeWsPort), cfg.Bridge.Display.WS.Port, display.Path, true)
-	display.WSS = newBridgeTransport(cfg.Bridge.Display.WSS.Show, "wss", primary.IP, cfg.Bridge.Display.WSS.IP, strconv.Itoa(connection.BridgeWssPort), cfg.Bridge.Display.WSS.Port, display.Path, true)
+	display.WS = newBridgeTransport(cfg.Bridge.Display.WS.Show, "ws", primary.IP, cfg.Bridge.Display.WS.IP, strconv.Itoa(connection.Network().BridgeWSPort), cfg.Bridge.Display.WS.Port, display.Path, true)
+	display.WSS = newBridgeTransport(cfg.Bridge.Display.WSS.Show, "wss", primary.IP, cfg.Bridge.Display.WSS.IP, strconv.Itoa(connection.Network().BridgeWSSPort), cfg.Bridge.Display.WSS.Port, display.Path, true)
 	return display
 }
 
-func (DefaultSystemService) UpdateServer() (string, error) {
-	if !server.CanUpdateSelf() {
+func (s DefaultSystemService) UpdateServer() (string, error) {
+	if !s.canUpdate() {
 		return "", ErrServerUpdateUnavailable
 	}
-	v, err := server.UpdateSelf()
+	v, err := s.Runtime.UpdateSelf()
 	if errors.Is(err, server.ErrUpdateRunning) {
 		err = ErrServerUpdateRunning
 	}
 	return v, err
 }
 
+// ErrShapingUnavailable is a shaping reload without a running server.
+var ErrShapingUnavailable = errors.New("shaping reload unavailable")
+
+func (s DefaultSystemService) ReloadShaping(ctx context.Context) (map[string]any, error) {
+	if s.Runtime == nil {
+		return nil, ErrShapingUnavailable
+	}
+	return s.Runtime.ReloadShaping(ctx)
+}
+
+func (s DefaultSystemService) ReloadConfig() servercfg.Report {
+	if s.Runtime == nil {
+		return offlineRuntime{}.ReloadConfig()
+	}
+	return s.Runtime.ReloadConfig()
+}
+
 func (DefaultSystemService) GeoDataStatus() GeoDataStatus {
-	ipPath, sitePath := acl.GeoFiles()
-	st := GeoDataStatus{Version: install.GeoDataVersion(ipPath), CityVersion: install.CityDataVersion(ipPath)}
-	for _, f := range append(install.GeoFiles(ipPath, sitePath), install.GeoCityFiles(ipPath)...) {
-		fs := GeoFileStatus{Name: f.Name, Path: f.Path}
-		if fi, err := os.Stat(f.Path); err == nil {
-			fs.Exists = true
-			fs.Size = fi.Size()
-			fs.ModTime = fi.ModTime().Format("2006-01-02 15:04:05")
+	var st GeoDataStatus
+	ip, _, _ := acl.GeoFiles()
+	for _, g := range install.GeoStatusOf(append(geoFiles(), install.GeoCityFiles(ip)...)) {
+		fs := GeoFileStatus{Name: g.File.Name, Path: g.File.Path, Version: g.Version, Exists: g.Exists, Size: g.Size}
+		if g.Exists {
+			fs.ModTime = g.ModTime.Format("2006-01-02 15:04:05")
 		}
 		st.Files = append(st.Files, fs)
 	}
@@ -142,24 +179,41 @@ func (DefaultSystemService) GeoDataStatus() GeoDataStatus {
 // geoUpdating keeps a single geodata update running.
 var geoUpdating atomic.Bool
 
-func (s DefaultSystemService) UpdateGeoData() (GeoDataStatus, error) {
+// geoFiles returns the geodata files of the access lists.
+func geoFiles() []install.GeoFile {
+	return install.GeoFiles(acl.GeoFiles())
+}
+
+func (s DefaultSystemService) UpdateGeoData(name string) (GeoDataStatus, error) {
 	if !geoUpdating.CompareAndSwap(false, true) {
 		return GeoDataStatus{}, ErrGeoDataUpdateRunning
 	}
 	defer geoUpdating.Store(false)
-	ipPath, sitePath := acl.GeoFiles()
-	res, err := install.UpdateAllGeoData(ipPath, sitePath)
-	if res != nil && len(res.Updated) > 0 {
-		file.GetDb().RefreshAccessLists()
+	ip, _, _ := acl.GeoFiles()
+	if name == "ip2region_v4.xdb" || name == "ip2region_v6.xdb" {
+		_, err := install.UpdateCityData(ip)
+		return s.GeoDataStatus(), err
 	}
-	return s.GeoDataStatus(), err
+	files, err := install.PickGeoFiles(geoFiles(), name)
+	if err != nil {
+		return s.GeoDataStatus(), err
+	}
+	res := install.UpdateGeoData(files, nil)
+	if res.Changed() {
+		file.RefreshAccessLists()
+	}
+	if res.Err() == nil && name == "" {
+		_, err = install.UpdateCityData(ip)
+		return s.GeoDataStatus(), err
+	}
+	return s.GeoDataStatus(), res.Err()
 }
 
 // managementRegisterTTL is how long a web login registers its address.
 const managementRegisterTTL = 2 * time.Hour
 
 func (DefaultSystemService) RegisterManagementAccess(remoteAddr string, clientIDs []int, isAdmin bool) {
-	ip, ok := ipreg.ParseIP(strings.TrimSpace(remoteAddr))
+	ip, ok := netaddr.ParseIP(strings.TrimSpace(remoteAddr))
 	if !ok {
 		return
 	}

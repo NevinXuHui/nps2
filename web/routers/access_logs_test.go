@@ -22,7 +22,7 @@ func TestAccessLogsAdministratorOnly(t *testing.T) {
 	defer func() { accesslog.SetDefault(nil); store.Close() }()
 	a := accesslog.Start(accesslog.Record{Kind: "connection", ClientID: 42, Source: "127.0.0.1:1000"})
 	a.Finish(nil)
-	state := NewStateWithApp(webapi.New(&servercfg.Snapshot{}))
+	state := NewState(webapi.NewWithOptions(&servercfg.Snapshot{}, webapi.Options{Store: resetTestDB(t)}))
 	r := gin.New()
 	group := r.Group("")
 	group.Use(func(c *gin.Context) {

@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='npc-auto-install-test-') as tmp:
    self.send_response(200);self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root)))
  threading.Thread(target=srv.serve_forever,daemon=True).start();url=f'http://127.0.0.1:{srv.server_port}'
- args=['sh','-s','--','--download-base',url,'--enroll-url',url+'/enroll/client','--bin-dir',str(root/'bin'),'--config-dir',str(root/'conf')]
+ args=['sh','-s','--','--arch','arm64','--download-base',url,'--enroll-url',url+'/enroll/client','--bin-dir',str(root/'bin'),'--config-dir',str(root/'conf')]
  env=os.environ.copy();env['NPC_TEST_ACTIONS']=str(root/'actions')
  def run(extra=(),ok=True):
   p=subprocess.run(args+list(extra),input=source,env=env,capture_output=True,timeout=30)

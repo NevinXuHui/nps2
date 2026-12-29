@@ -140,15 +140,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-configurationinformation"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content no-padding">
                     <ul class="list-group">
@@ -212,6 +203,16 @@
                                 </div>
                             </div>
                         </li>
+                        {{if .data.shaping}}
+                        <li class="list-group-item ">
+                            <div class="row">
+                                <div class="col-sm-4">
+                                    <strong langtag="word-shapingsource"></strong>
+                                </div>
+                                <div class="col-sm-8 text-right" id="shaping-state"></div>
+                            </div>
+                        </li>
+                        {{end}}
                         <li class="list-group-item ">
                             <div class="row">
                                 <div class="col-sm-2">
@@ -229,8 +230,10 @@
                                 </div>
                                 <div class="col-sm-6 text-right">
                                     <strong>{{.data.version}} ({{.data.minVersion}})</strong>
-                                    {{if .allow_server_update}}
-                                    <a class="btn btn-outline btn-info btn-xs ml-2" onclick="updateServer(this)"><i class="fa fa-arrow-circle-up"></i></a>
+                                    {{if .server_update_available}}
+                                    <a class="btn btn-warning btn-xs ml-2" onclick="updateServer(this)" langtitle="word-updateavailable"><i class="fa fa-arrow-circle-up"></i> <span langtag="word-updateavailable"></span></a>
+                                    {{else if .allow_server_update}}
+                                    <a class="btn btn-outline btn-info btn-xs ml-2" onclick="updateServer(this)" langtitle="word-checkupdate"><i class="fa fa-arrow-circle-up"></i></a>
                                     {{end}}
                                 </div>
                             </div>
@@ -244,14 +247,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-systeminformation"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content no-padding">
                     <ul class="list-group">
@@ -344,14 +339,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-load"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="load" style="height: 300px"></div>
@@ -362,14 +349,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-cpu"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="cpu" style="height: 300px"></div>
@@ -382,14 +361,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-memory"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="memory" style="height: 300px"></div>
@@ -400,14 +371,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-connections_established"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="connections" style="height: 300px"></div>
@@ -421,14 +384,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-bandwidth"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="bandwidth" style="height: 300px"></div>
@@ -443,14 +398,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-trafficstatistics"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="flow" style="height: 400px;"></div>
@@ -461,14 +408,6 @@
             <div class="ibox float-e-margins">
                 <div class="ibox-title">
                     <h5 langtag="word-type"></h5>
-                    <div class="ibox-tools">
-                        <a class="collapse-link">
-                            <i class="fa fa-chevron-up"></i>
-                        </a>
-                        <a class="close-link">
-                            <i class="fa fa-times"></i>
-                        </a>
-                    </div>
                 </div>
                 <div class="ibox-content">
                     <div id="counts" style="height:400px;"></div>
@@ -484,11 +423,11 @@
 <script>
     // updateServer asks the server to update itself and, when it restarts as
     // the new version, reloads the page once the new version answers.
-    function updateServer(btn) {
+    function updateServer(btn, ok) {
         var $btn = $(btn);
         if ($btn.data('busy')) return;
         var langobj = languages['content']['confirm']['updateserver'];
-        if (!confirm(langobj[languages['current']] || langobj[languages['default']])) return;
+        if (!ok) { npsConfirm(langobj[languages['current']] || langobj[languages['default']], function () { updateServer(btn, true); }); return; }
         var reset = function () {
             $btn.data('busy', false).removeClass('disabled');
             $btn.find('i').attr('class', 'fa fa-arrow-circle-up');
@@ -551,6 +490,8 @@
     $("#overview_send").text(changeunit({{.data.io_send}}) + "/s")
     $("#overview_recv").text(changeunit({{.data.io_recv}}) + "/s")
 
+    // Chart text takes its colour from the page theme when a chart is created.
+    function registerChartTheme() {
     const chartTextColor = getComputedStyle(document.documentElement)
         .getPropertyValue('--text').trim();
     const chartBgColor   = getComputedStyle(document.documentElement)
@@ -594,6 +535,8 @@
             }
         }
     });
+    }
+    registerChartTheme();
 
     chartdatas['load'] = {
         tooltip: {
@@ -872,7 +815,7 @@
         legend: {
             orient: 'vertical',
             left: 'left',
-            data: ['', '', '', '', '', '', '']
+            data: ['', '', '', '', '', '']
         },
         series: [
             {
@@ -904,10 +847,6 @@
                     {
                         name: '',
                         value:{{.data.secretCount}}
-                    },
-                    {
-                        name: '',
-                        value:{{.data.p2pCount}}
                     }
                 ],
                 itemStyle: {
@@ -922,13 +861,23 @@
     };
 
     window.charts = window.charts || {};
-    Object.keys(chartdatas).forEach(key => {
-        const dom = document.getElementById(key);
-        if (dom) {
+    function initCharts() {
+        Object.keys(chartdatas).forEach(key => {
+            const dom = document.getElementById(key);
+            if (!dom) return;
+            const old = echarts.getInstanceByDom(dom);
+            if (old) old.dispose();
             window.charts[key] = echarts.init(dom, 'nps-theme');
             window.charts[key].setOption(chartdatas[key]);
-        }
-    });
+        });
+    }
+    initCharts();
+
+    // A theme switch recreates the charts so their text follows the new colours.
+    new MutationObserver(() => { registerChartTheme(); initCharts(); })
+        .observe(document.documentElement, {attributes: true, attributeFilter: ['theme']});
+    // The strings may have arrived before the charts existed.
+    if (languages['content']) $('body').setLang('');
 
     window.addEventListener('resize', () => {
         for (var key in charts) {
@@ -962,6 +911,47 @@
         }
     }
 
+    // renderShaping shows the state of the shaping source, when there is one.
+    let shapingShown = '';
+    function renderShaping(sh) {
+        const el = $('#shaping-state');
+        if (!sh || !el.length) return;
+        // Redrawn only on a change: the refresh button keeps its focus.
+        const key = JSON.stringify(sh);
+        if (key === shapingShown) return;
+        shapingShown = key;
+        const at = t => '<span style="white-space:nowrap">' + (t ? escapeHtml(new Date(t * 1000).toLocaleString()) : '-') + '</span>';
+        let state;
+        if (sh.lastError) {
+            state = '<span class="label label-danger" langtag="word-shapingfailed"></span> ' + at(sh.lastErrorAt);
+        } else if (sh.lastSuccess) {
+            state = '<span class="label label-primary" langtag="word-shapingloaded"></span> ' + at(sh.lastSuccess);
+        } else {
+            state = '<span class="label label-default" langtag="word-shapingwaiting"></span>';
+        }
+        let html = '<strong><span langtag="word-shaping' + (sh.source === 'url' ? 'url' : 'file') + '"></span></strong> ' + state
+            + ' <a class="btn btn-outline btn-info btn-xs ml-2" role="button" tabindex="0" onclick="reloadShaping(this)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();reloadShaping(this)}" langtitle="word-shapingreload"><i class="fa fa-sync" aria-hidden="true"></i></a>';
+        if (sh.lastError) html += '<br/><small class="text-danger" style="word-break:break-all">' + escapeHtml(sh.lastError) + '</small>';
+        if (sh.next) html += '<br/><small><span langtag="word-shapingnext"></span>: ' + at(sh.next) + '</small>';
+        el.html(html);
+        if ($.fn.setLang && window.languages && window.languages.content) $('body').setLang('#shaping-state');
+    }
+
+    function reloadShaping(btn) {
+        const $btn = $(btn);
+        if ($btn.data('busy')) return;
+        $btn.data('busy', true).addClass('disabled').find('i').addClass('fa-spin');
+        $.ajax({type: 'POST', url: '{{.web_base_url}}/index/reloadshaping', dataType: 'json', timeout: 35000})
+            .done(function (res) {
+                shapingShown = '';
+                if (res && res.data) renderShaping(res.data);
+            })
+            .fail(function (xhr, textStatus) {
+                showMsg(langreply(xhr.statusText || textStatus || 'error'), 'error', 5000);
+                $btn.data('busy', false).removeClass('disabled').find('i').removeClass('fa-spin');
+            });
+    }
+
     function refreshStats(eligible) {
         return $.ajax({url: '{{.web_base_url}}/index/stats', dataType: 'json', timeout: 10000}).done(function(res) {
             if (!eligible() || res.code !== 1) return;
@@ -990,10 +980,12 @@
             $('#overview_udp').text(d.udp);
             $('#overview_send').text(changeunit(d.io_send) + '/s');
             $('#overview_recv').text(changeunit(d.io_recv) + '/s');
+            renderShaping(d.shaping);
         });
     }
 
     $(function() {
+        renderShaping({{.data.shaping}});
         npsAutoRefresh(refreshStats, '#dashboard-live-controls');
         setInterval(function() {
             upTimeSeconds++;

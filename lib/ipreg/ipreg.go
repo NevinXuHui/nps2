@@ -8,24 +8,36 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/djylb/nps/lib/netaddr"
 )
 
 // AnyClient registers an address for every client, as an administrator's
 // login does.
 const AnyClient = 0
 
+// sweepInterval is how often Register removes expired registrations, so that
+// addresses that are never looked up again do not accumulate.
+const sweepInterval = time.Minute
+
 var (
-	mu  sync.Mutex
-	reg = map[int]map[netip.Addr]time.Time{}
+	mu        sync.Mutex
+	reg       = map[int]map[netip.Addr]time.Time{}
+	nextSweep time.Time
 )
 
 // Register registers ip for client until ttl from now; a registration that
 // already lasts longer is kept.
 func Register(client int, ip netip.Addr, ttl time.Duration) time.Time {
 	ip = ip.Unmap().WithZone("")
-	until := time.Now().Add(ttl)
+	now := time.Now()
+	until := now.Add(ttl)
 	mu.Lock()
 	defer mu.Unlock()
+	if !now.Before(nextSweep) {
+		sweep(now)
+		nextSweep = now.Add(sweepInterval)
+	}
 	m := reg[client]
 	if m == nil {
 		m = map[netip.Addr]time.Time{}
@@ -69,7 +81,7 @@ func RegisteredAddr(client int, addr net.Addr) bool {
 // RegisteredString is Registered for an address given as text, an IP or
 // host:port.
 func RegisteredString(client int, addr string) bool {
-	ip, ok := ParseIP(addr)
+	ip, ok := netaddr.ParseIP(addr)
 	return ok && Registered(client, ip)
 }
 
@@ -78,6 +90,12 @@ func Count() int {
 	now := time.Now()
 	mu.Lock()
 	defer mu.Unlock()
+	return sweep(now)
+}
+
+// sweep removes the registrations expired at now and returns the number of
+// those left. mu must be held.
+func sweep(now time.Time) int {
 	n := 0
 	for client, m := range reg {
 		for ip, until := range m {
@@ -116,16 +134,5 @@ func addrIP(addr net.Addr) (netip.Addr, bool) {
 		}
 		return a.AddrPort().Addr(), true
 	}
-	return ParseIP(addr.String())
-}
-
-// ParseIP reads an IP address given alone or as host:port.
-func ParseIP(s string) (netip.Addr, bool) {
-	if ap, err := netip.ParseAddrPort(s); err == nil {
-		return ap.Addr(), true
-	}
-	if ip, err := netip.ParseAddr(s); err == nil {
-		return ip, true
-	}
-	return netip.Addr{}, false
+	return netaddr.ParseIP(addr.String())
 }
