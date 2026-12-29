@@ -37,7 +37,7 @@ func (s *Bridge) CliProcess(c *conn.Conn, tunnelType string) {
 		_ = c.Close()
 		return
 	}
-	if file.GetDb().GlobalDenied(c.Conn.RemoteAddr(), "Bridge") {
+	if !servercfg.Current().Bridge.SkipGlobalIPACL && file.GetDb().GlobalDenied(c.Conn.RemoteAddr(), "Bridge") {
 		_ = c.Close()
 		return
 	}

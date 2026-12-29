@@ -1415,6 +1415,33 @@ func TestIPRegisterPageAndGlobalFirewall(t *testing.T) {
 	if allowed.Code == http.StatusForbidden {
 		t.Fatal("allowed address denied by the global lists")
 	}
+
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(config, "web_skip_global_ip_acl=true\n"...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := servercfg.Load(configPath); err != nil {
+		t.Fatal(err)
+	}
+	webHandler := Init()
+	login := httptest.NewRecorder()
+	webHandler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/login/index", nil))
+	if login.Code != http.StatusOK {
+		t.Errorf("login page with the Web ACL exemption returned %d", login.Code)
+	}
+	protected := httptest.NewRecorder()
+	webHandler.ServeHTTP(protected, httptest.NewRequest(http.MethodGet, "/index/index", nil))
+	if protected.Code != http.StatusFound || protected.Header().Get("Location") != "/login/index" {
+		t.Errorf("unauthenticated dashboard returned %d with location %q", protected.Code, protected.Header().Get("Location"))
+	}
+	standalone := httptest.NewRecorder()
+	InitIPRegister().ServeHTTP(standalone, httptest.NewRequest(http.MethodGet, "/ip/register", nil))
+	if standalone.Code != http.StatusForbidden {
+		t.Errorf("standalone IP registration returned %d, want 403", standalone.Code)
+	}
 }
 
 func TestIPRegisterPathsWithBaseURLAndStandalone(t *testing.T) {

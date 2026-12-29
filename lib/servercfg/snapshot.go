@@ -80,6 +80,7 @@ type WebConfig struct {
 	IP              string
 	Port            int
 	OpenSSL         bool
+	SkipGlobalIPACL bool
 	CloseOnNotFound bool
 	KeyFile         string
 	CertFile        string
@@ -180,6 +181,7 @@ type NetworkConfig struct {
 }
 
 type BridgeConfig struct {
+	SkipGlobalIPACL   bool
 	Addr              string
 	Type              string
 	PrimaryType       string
@@ -316,6 +318,7 @@ func buildSnapshot(values map[string]any) *Snapshot {
 		IP:              r.stringDefault("0.0.0.0", "web_ip"),
 		Port:            r.intDefault(0, "web_port"),
 		OpenSSL:         r.boolDefault(false, "web_open_ssl"),
+		SkipGlobalIPACL: r.boolDefault(false, "web_skip_global_ip_acl"),
 		CloseOnNotFound: r.boolDefault(false, "web_close_on_not_found"),
 		KeyFile:         r.stringValue("web_key_file"),
 		CertFile:        r.stringValue("web_cert_file"),
@@ -420,17 +423,18 @@ func buildSnapshot(values map[string]any) *Snapshot {
 	cfg.Network.MuxPingInterval = r.intDefault(5, "mux_ping_interval")
 
 	cfg.Bridge = BridgeConfig{
-		Addr:       r.stringValue("bridge_addr"),
-		Type:       strings.ToLower(strings.TrimSpace(r.stringDefault("both", "bridge_type"))),
-		SelectMode: r.stringValue("bridge_select_mode"),
-		CertFile:   r.stringValue("bridge_cert_file"),
-		KeyFile:    r.stringValue("bridge_key_file"),
-		TCPEnable:  r.boolDefault(true, "tcp_enable"),
-		KCPEnable:  r.boolDefault(true, "kcp_enable"),
-		QUICEnable: r.boolDefault(true, "quic_enable"),
-		TLSEnable:  r.boolDefault(true, "tls_enable"),
-		WSEnable:   r.boolDefault(true, "ws_enable"),
-		WSSEnable:  r.boolDefault(true, "wss_enable"),
+		SkipGlobalIPACL: r.boolDefault(false, "bridge_skip_global_ip_acl"),
+		Addr:            r.stringValue("bridge_addr"),
+		Type:            strings.ToLower(strings.TrimSpace(r.stringDefault("both", "bridge_type"))),
+		SelectMode:      r.stringValue("bridge_select_mode"),
+		CertFile:        r.stringValue("bridge_cert_file"),
+		KeyFile:         r.stringValue("bridge_key_file"),
+		TCPEnable:       r.boolDefault(true, "tcp_enable"),
+		KCPEnable:       r.boolDefault(true, "kcp_enable"),
+		QUICEnable:      r.boolDefault(true, "quic_enable"),
+		TLSEnable:       r.boolDefault(true, "tls_enable"),
+		WSEnable:        r.boolDefault(true, "ws_enable"),
+		WSSEnable:       r.boolDefault(true, "wss_enable"),
 	}
 	if cfg.Bridge.Type == "" {
 		cfg.Bridge.Type = "both"

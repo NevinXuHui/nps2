@@ -27,7 +27,9 @@ func Init() http.Handler {
 	engine.RedirectFixedPath = false
 	engine.HandleMethodNotAllowed = false
 	engine.Use(gin.Recovery())
-	engine.Use(globalFirewallMiddleware(state))
+	if !cfg.Web.SkipGlobalIPACL {
+		engine.Use(globalFirewallMiddleware(state))
+	}
 	engine.NoRoute(unknownRouteHandler(cfg.Web.CloseOnNotFound))
 	engine.NoMethod(unknownRouteHandler(cfg.Web.CloseOnNotFound))
 
